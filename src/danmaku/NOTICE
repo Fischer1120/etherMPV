@@ -1,0 +1,23 @@
+The danmaku engine includes code adapted from KikoPlay by the KikoPlay Project
+contributors. KikoPlay distributes this code under the GNU General Public
+License, version 3. See LICENSE in this repository.
+
+Upstream revision and license
+https://github.com/KikoPlayProject/KikoPlay/tree/a39bf70dc49da5efdb5e0305252f1809f9f27dc2
+
+Adapted portions and modifications
+
+- Play/Danmu/Layouts/rolllayout.cpp, RollLayout::isCollided and the width-based
+  speed calculation. Danmaku.cpp uses the catch-up formula with a separate
+  horizontal gap and reflects right-moving comments into the same coordinates.
+  The viewport-based speed and all positions use media seconds and logical pixels.
+- Play/Danmu/blocker.cpp, DanmuDedupKey and its qHash function. Danmaku.cpp uses
+  the five-field key and per-channel color buckets during XML loading. It uses a
+  64-bit millisecond timestamp, the imported font size, and a set of keys.
+- Play/Danmu/Provider/localprovider.cpp, LocalProvider::LoadXmlDanmuFile. The
+  parser follows the Bilibili field order and mode mapping, uses Qt's streaming
+  XML reader, validates timestamps, colors and supported modes, and handles
+  reverse-scrolling comments explicitly.
+
+The Qt Quick overlay, model, seek scheduling, lane allocation across comment
+types, literal keyword filter and live input were implemented for this player.

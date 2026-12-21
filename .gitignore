@@ -1,0 +1,12 @@
+.work/
+build*/
+.DS_Store
+out/
+*.user
+.workflow-runs/
+.env
+.env.*
+*.pfx
+*.pem
+*.key
+*.log

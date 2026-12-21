@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import QtQuick
+import Player.Danmaku 1.0
+
+Item {
+    id: root
+
+    // The player owns the media clock. A fixed position freezes the overlay,
+    // and the clock's rate is already reflected in the supplied position.
+    property real position: 0
+    property bool playing: false
+    property real speed: 1
+    property real offset: 0
+    property real fontSize: 24
+    property string fontFamily: comments.defaultFontFamily
+    property bool bold: true
+    property bool outlined: true
+    property color outlineColor: "#cc111820"
+    property real density: 0.8
+    property real area: 0.66
+    property string blocked: ""
+    property bool avoidSubtitles: true
+
+    readonly property int count: comments.count
+    readonly property string errorString: comments.errorString
+    readonly property real timelinePosition: isFinite(position - offset) ? position - offset : 0
+    property bool initialized: false
+
+    clip: true
+
+    function load(source: url): bool {
+        return comments.load(source)
+    }
+
+    function loadXml(xml: string): bool {
+        return comments.loadXml(xml)
+    }
+
+    function pushLive(text: string): bool {
+        return comments.pushLive(text)
+    }
+
+    function clear() {
+        comments.clear()
+    }
+
+    function resync() {
+        comments.resync()
+    }
+
+    function configureModel() {
+        comments.configure(width, height, fontSize, visible ? density : 0, area, blocked,
+                           avoidSubtitles, fontFamily, bold)
+    }
+
+    function scheduleConfiguration() {
+        if (initialized)
+            Qt.callLater(configureModel)
+    }
+
+    Component.onCompleted: {
+        configureModel()
+        comments.setPosition(timelinePosition)
+        initialized = true
+    }
+
+    onWidthChanged: scheduleConfiguration()
+    onHeightChanged: scheduleConfiguration()
+    onFontSizeChanged: scheduleConfiguration()
+    onDensityChanged: scheduleConfiguration()
+    onAreaChanged: scheduleConfiguration()
+    onBlockedChanged: scheduleConfiguration()
+    onAvoidSubtitlesChanged: scheduleConfiguration()
+    onFontFamilyChanged: scheduleConfiguration()
+    onBoldChanged: scheduleConfiguration()
+    onVisibleChanged: scheduleConfiguration()
+
+    onTimelinePositionChanged: {
+        if (initialized)
+            comments.setPosition(timelinePosition)
+    }
+
+    DanmakuModel {
+        id: comments
+    }
+
+    Repeater {
+        model: comments
+
+        Text {
+            required property string commentText
+            required property color commentColor
+            required property int commentPixelSize
+            required property real commentY
+            required property real commentStart
+            required property real commentStartX
+            required property real commentVelocity
+
+            x: commentStartX + (commentVelocity === 0 ? 0 : commentVelocity * (root.timelinePosition - commentStart))
+            y: commentY
+            text: commentText
+            textFormat: Text.PlainText
+            font.family: root.fontFamily
+            font.pixelSize: commentPixelSize
+            font.bold: root.bold
+            color: commentColor
+            style: root.outlined ? Text.Outline : Text.Normal
+            styleColor: (0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b) < 0.18
+                        ? "#aaffffff" : root.outlineColor
+            renderType: Text.QtRendering
+        }
+    }
+}

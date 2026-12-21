@@ -1,0 +1,59 @@
+#pragma once
+
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QNetworkAccessManager>
+#include <QNetworkCookie>
+#include <QObject>
+#include <QTimer>
+#include <QUrl>
+
+#include <functional>
+
+class QNetworkReply;
+
+class BiliAccount final : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool signedIn READ signedIn NOTIFY changed)
+    Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(QString status READ status NOTIFY changed)
+    Q_PROPERTY(QUrl qrImage READ qrImage NOTIFY changed)
+
+public:
+    explicit BiliAccount(QObject *parent = nullptr);
+
+    bool signedIn() const;
+    bool busy() const { return busy_; }
+    QString status() const { return status_; }
+    QUrl qrImage() const { return qrImage_; }
+
+    Q_INVOKABLE void startLogin();
+    Q_INVOKABLE void cancelLogin();
+    Q_INVOKABLE void logout();
+
+    void attach(QNetworkAccessManager *manager);
+
+signals:
+    void changed();
+
+private:
+    void get(const QUrl &url, std::function<void(QNetworkReply *)> done, const QByteArray &cookie = {});
+    void poll();
+    void exchange(const QUrl &url, int redirects);
+    void verify(const QNetworkCookie &candidate);
+    void accept(const QNetworkCookie &candidate);
+    void finish(const QString &status);
+    void clearPending();
+
+    QNetworkAccessManager network_;
+    QTimer pollTimer_;
+    QElapsedTimer deadline_;
+    QNetworkReply *pending_ = nullptr;
+    QNetworkCookie session_;
+    QString qrKey_;
+    QUrl qrImage_;
+    QString status_;
+    int pollErrors_ = 0;
+    bool busy_ = false;
+};

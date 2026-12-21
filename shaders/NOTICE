@@ -1,0 +1,24 @@
+RAVU Zoom anti-ringing R3
+
+Both variants derive from bjin's mpv-prescalers project. Their headers specify
+the GNU Lesser General Public License, version 3 or later. The license text
+is in ../third_party/LGPL-3.0.txt and ../LICENSE. The upstream shader generation
+scripts are available at https://github.com/bjin/mpv-prescalers/tree/source.
+
+ravu_zoom_ar_r3_fragment.glsl is the upstream fragment shader, copied without
+changes under a local filename. Its LUMA hook uses regular texture sampling
+and is suitable for mpv's OpenGL 4.1 renderer.
+https://github.com/bjin/mpv-prescalers/blob/b3f0a59d68f33b7162051ea5970a5169558f0ea2/ravu-zoom-ar-r3.hook
+Git blob 91a8245bc4ede17bda2408ce0bcd093f48081171
+
+ravu_zoom_ar_r3.glsl is the compute shader as distributed by Tigerest-Theater,
+copied without changes. It uses mpv's compute shader hook.
+https://github.com/Tigerest/Tigerest-Theater/blob/7469401c3c0169498c5884189b09d99dd9dc9bc3/resources/mpv/shaders/RAISR/ravu_zoom_ar_r3.glsl
+Git blob d4124284952f88f112829b4f99c00712dcb0963d
+
+SSimDownscaler.glsl
+
+Unmodified igv SSimDownscaler, licensed under LGPL version 3 or later.
+https://gist.github.com/igv/36508af3ffc84410fe39761d6969be10
+Git blob e969b6a19cc9e4a92494421a7c29821607b9f91f
+See ../third_party/LGPL-3.0.txt and ../LICENSE.

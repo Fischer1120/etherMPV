@@ -1,0 +1,136 @@
+name: Windows package test
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Successful Desktop packages run ID for this branch and commit
+        type: string
+        required: true
+      draft_tag:
+        description: Optional prerelease tag (leave blank to only run the tests)
+        required: false
+        type: string
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.origin.outputs.commit }}
+    steps:
+      - name: Check build origin
+        id: origin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.run }}
+        shell: pwsh
+        run: |
+          if ($env:BUILD_RUN -notmatch '^[0-9]+$') { throw 'Invalid run ID' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD_RUN" | ConvertFrom-Json
+          if ($run.path -ne '.github/workflows/desktop.yml' -or $run.head_branch -ne $env:GITHUB_REF_NAME -or $run.head_sha -ne $env:GITHUB_SHA -or $run.event -ne 'workflow_dispatch' -or $run.conclusion -ne 'success') { throw 'Invalid build origin' }
+          "commit=$($run.head_sha)" >> $env:GITHUB_OUTPUT
+          Write-Host "Testing commit $($run.head_sha)"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run }}
+          name: Windows-x64
+          path: packages
+      - name: Install with Inno Setup and unpack ZIP
+        shell: pwsh
+        run: |
+          Get-FileHash packages/* | Format-List
+          $setup = Start-Process ./packages/etherMPV-Windows-x64-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\TestInstall' -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "Install failed $($setup.ExitCode)" }
+          $protocol = (Get-Item 'HKCU:\Software\Classes\mpvdesktop\shell\open\command').GetValue('')
+          if ($protocol -notlike '*TestInstall*etherMPV.exe*%1*') { throw "Broken protocol handler $protocol" }
+          Expand-Archive packages/etherMPV-Windows-x64-Portable.zip 'C:\Test Portable'
+          if ((Get-FileHash 'C:\Test Portable\etherMPV.exe').Hash -ne (Get-FileHash C:\TestInstall\etherMPV.exe).Hash) { throw 'Different player binaries' }
+      - name: Make a ten second local video with comments
+        shell: pwsh
+        run: |
+          $clip = [IO.File]::Create("$pwd/clip.y4m")
+          try {
+            $clip.Write([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W320 H180 F24:1 Ip A1:1 C420jpeg`n"))
+            $frame = [byte[]]::new(86400)
+            [Array]::Fill[byte]($frame,90,57600,14400)
+            [Array]::Fill[byte]($frame,180,72000,14400)
+            foreach ($i in 0..239) {
+              $clip.Write([Text.Encoding]::ASCII.GetBytes("FRAME`n"))
+              [Array]::Fill[byte]($frame,(40 + $i % 160),0,57600)
+              $clip.Write($frame)
+            }
+          } finally { $clip.Dispose() }
+          Set-Content clip.xml '<i><d p="0.4,1,25,16777215,0,0,0,1">etherMPV</d></i>'
+      - name: Play media with D3D11 WARP in both packages
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:MPVDESKTOP_BENCH = '10'
+          $env:QT_FORCE_STDERR_LOGGING = '1'
+          $env:QSG_RHI_PREFER_SOFTWARE_RENDERER = '1'
+          $env:QSG_INFO = '1'
+          Add-Type -AssemblyName System.Drawing
+          foreach ($dir in @('C:\TestInstall','C:\Test Portable')) {
+            $env:MPVDESKTOP_TEST_DIR = "$dir\captures"
+            $log = "$dir\player.log"
+            $proc = Start-Process "$dir\etherMPV.exe" -WorkingDirectory $pwd.Path -ArgumentList "$pwd\clip.y4m","$pwd\clip.xml" -PassThru -RedirectStandardError $log
+            Write-Host "Testing $dir"
+            for ($i = 0; $i -lt 12 -and !$proc.WaitForExit(5000); $i++) {
+              Get-Content $log -Tail 4
+              Write-Host "CPU seconds: $($proc.CPU)"
+            }
+            if (!$proc.HasExited) {
+              $proc.Kill()
+              Get-Content $log -Head 55
+              throw 'Player timed out'
+            }
+            Get-Content $log | Select-Object -Last 45
+            if ($proc.ExitCode -ne 0) { throw "Player error $($proc.ExitCode)" }
+            foreach ($i in 0..2) { if (!(Test-Path "$dir\captures\$i.png")) { throw "Missing frame $i" } }
+            if (!(Select-String -Quiet -Path $log -Pattern '^(sample|progress) [1-9][.0-9]* "sw"')) { throw 'No WARP playback clock progress' }
+            if (!(Select-String -Quiet -Path $log -Pattern 'Player released')) { throw 'Incomplete shutdown' }
+            if (Select-String -Quiet -Path $log -Pattern 'Failed to create srv|Validation failed:') { throw 'Invalid D3D11 texture' }
+            $bitmap = [System.Drawing.Bitmap]::new("$dir\captures\0.png")
+            try {
+              $pixel = $bitmap.GetPixel([int]($bitmap.Width / 4), [int]($bitmap.Height / 2))
+              Write-Host "YUV test frame pixel: $pixel"
+              if ($pixel.R -lt 70 -or $pixel.R -le ($pixel.B + 35)) { throw 'Expected the red video frame' }
+            } finally { $bitmap.Dispose() }
+          }
+
+  draft:
+    needs: verify
+    if: inputs.draft_tag != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run }}
+          name: Windows-x64
+          path: assets
+      - name: Validate x64 libraries and compute SHA-256
+        run: python3 packaging/windows/validate.py assets
+      - name: Prepare release for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.draft_tag }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-windows\.[0-9]+$ ]]
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          gh release create "$TAG" --target "$COMMIT" --draft --prerelease \
+            --title "etherMPV ${TAG%%-*} · Windows x64 测试版" \
+            --notes-file packaging/windows/release.md \
+            assets/etherMPV-Windows-x64-Setup.exe assets/etherMPV-Windows-x64-Portable.zip assets/SHA256SUMS.txt

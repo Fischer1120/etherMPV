@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=etherMPV
+Type=Application
+Exec=etherMPV %u
+Icon=mpvdesktop
+Terminal=false
+Categories=AudioVideo;Video;Player;
+MimeType=x-scheme-handler/mpvdesktop;video/mp4;video/x-matroska;video/webm;
