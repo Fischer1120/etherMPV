@@ -1,4 +1,5 @@
 #include "BiliAccount.h"
+#include "BiliSessionStore.h"
 #include "BiliUrl.h"
 #include "qrcodegen.hpp"
 
@@ -10,12 +11,8 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPointer>
-#include <QSettings>
+#include <QTimeZone>
 #include <QUrlQuery>
-
-#ifdef Q_OS_MACOS
-#include <Security/Security.h>
-#endif
 
 using namespace Qt::StringLiterals;
 
@@ -128,102 +125,36 @@ QUrl qrFor(const QUrl &url)
     return {};
 }
 
-#ifdef Q_OS_MACOS
-constexpr auto storageDisabled = "bilibili/session-storage-disabled";
-
-CFMutableDictionaryRef keychainQuery()
+QByteArray sessionRecord(const QNetworkCookie &cookie, const QNetworkCookie &csrf)
 {
-    const auto query = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
-                                                 &kCFTypeDictionaryValueCallBacks);
-    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
-    CFDictionarySetValue(query, kSecAttrService, CFSTR("MpvDesktop.Bilibili"));
-    CFDictionarySetValue(query, kSecAttrAccount, CFSTR("WebSession"));
-    return query;
-}
-
-QNetworkCookie storedCookie(QNetworkCookie &csrf)
-{
-    if (QSettings().value(QLatin1StringView(storageDisabled)).toBool())
-        return QNetworkCookie();
-    const auto query = keychainQuery();
-    CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
-    CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);
-    CFDictionarySetValue(query, kSecUseAuthenticationUI, kSecUseAuthenticationUIFail);
-    CFTypeRef result = nullptr;
-    const auto status = SecItemCopyMatching(query, &result);
-    CFRelease(query);
-    if (status != errSecSuccess || !result)
-        return QNetworkCookie();
-    QNetworkCookie cookie;
-    if (CFGetTypeID(result) == CFDataGetTypeID()) {
-        const auto data = static_cast<CFDataRef>(result);
-        const auto length = CFDataGetLength(data);
-        if (length <= 2048) {
-            const auto bytes = reinterpret_cast<const char *>(CFDataGetBytePtr(data));
-            const auto record = QJsonDocument::fromJson(QByteArray::fromRawData(bytes, length)).object();
-            const auto expiry = QDateTime::fromSecsSinceEpoch(static_cast<qint64>(record.value(u"expires"_s).toDouble()), Qt::UTC);
-            cookie = QNetworkCookie(cookieName, record.value(u"session"_s).toString().toLatin1());
-            cookie.setExpirationDate(expiry);
-            QNetworkCookie token(csrfName, record.value(u"csrf"_s).toString().toLatin1());
-            token.setExpirationDate(QDateTime::fromSecsSinceEpoch(record.value(u"csrfExpires"_s).toInteger(), Qt::UTC));
-            if (liveCookie(cookie) && liveCsrf(token))
-                csrf = token;
-        }
-    }
-    CFRelease(result);
-    return liveCookie(cookie) ? cookie : QNetworkCookie();
-}
-
-bool storeCookie(const QNetworkCookie &cookie, const QNetworkCookie &csrf)
-{
-    if (cookie.isSessionCookie())
-        return false;
     QJsonObject record{{u"session"_s, QString::fromLatin1(cookie.value())},
-                       {u"expires"_s, static_cast<double>(cookie.expirationDate().toSecsSinceEpoch())}};
-    if (liveCsrf(csrf) && !csrf.isSessionCookie()) {
+                       {u"expires"_s, cookie.expirationDate().toSecsSinceEpoch()}};
+    if (liveCsrf(csrf)) {
         record.insert(u"csrf"_s, QString::fromLatin1(csrf.value()));
-        record.insert(u"csrfExpires"_s, csrf.expirationDate().toSecsSinceEpoch());
+        const auto expiry = csrf.isSessionCookie() ? cookie.expirationDate()
+                                                   : qMin(csrf.expirationDate(), cookie.expirationDate());
+        record.insert(u"csrfExpires"_s, expiry.toSecsSinceEpoch());
     }
-    const auto bytes = QJsonDocument(record).toJson(QJsonDocument::Compact);
-    const auto data = CFDataCreate(kCFAllocatorDefault, reinterpret_cast<const UInt8 *>(bytes.constData()), bytes.size());
-    if (!data)
-        return false;
-
-    const auto query = keychainQuery();
-    const auto values = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
-                                                  &kCFTypeDictionaryValueCallBacks);
-    CFDictionarySetValue(values, kSecValueData, data);
-    const auto updated = SecItemUpdate(query, values);
-    auto status = updated;
-    if (updated == errSecItemNotFound) {
-        CFDictionarySetValue(query, kSecValueData, data);
-        status = SecItemAdd(query, nullptr);
-    }
-    CFRelease(values);
-    CFRelease(query);
-    CFRelease(data);
-    if (status == errSecSuccess)
-        QSettings().remove(QLatin1StringView(storageDisabled));
-    return status == errSecSuccess;
+    return QJsonDocument(record).toJson(QJsonDocument::Compact);
 }
 
-bool forgetCookie()
+Credentials restoreSession(const QByteArray &bytes)
 {
-    QSettings().setValue(QLatin1StringView(storageDisabled), true);
-    const auto query = keychainQuery();
-    const auto status = SecItemDelete(query);
-    CFRelease(query);
-    if (status == errSecSuccess || status == errSecItemNotFound) {
-        QSettings().remove(QLatin1StringView(storageDisabled));
-        return true;
-    }
-    return false;
+    const auto record = QJsonDocument::fromJson(bytes).object();
+    const auto read = [&](const char *name, const QString &field, const QString &expires) {
+        const auto seconds = record.value(expires).toInteger();
+        if (seconds <= QDateTime::currentSecsSinceEpoch() || seconds > 253402300799LL)
+            return QNetworkCookie();
+        QNetworkCookie cookie(name, record.value(field).toString().toLatin1());
+        cookie.setExpirationDate(QDateTime::fromSecsSinceEpoch(seconds, QTimeZone::UTC));
+        return cookie;
+    };
+    const auto session = read(cookieName, u"session"_s, u"expires"_s);
+    if (!liveCookie(session))
+        return Credentials();
+    const auto csrf = read(csrfName, u"csrf"_s, u"csrfExpires"_s);
+    return {session, liveCsrf(csrf) ? csrf : QNetworkCookie()};
 }
-#else
-QNetworkCookie storedCookie(QNetworkCookie &) { return QNetworkCookie(); }
-bool storeCookie(const QNetworkCookie &, const QNetworkCookie &) { return false; }
-bool forgetCookie() { return true; }
-#endif
 
 class AccountCookieJar final : public QNetworkCookieJar
 {
@@ -268,10 +199,22 @@ private:
 BiliAccount::BiliAccount(QNetworkAccessManager &network, Storage storage, QObject *parent)
     : QObject(parent), network_(network), storage_(storage)
 {
-    if (storage == Storage::Platform)
-        session_ = storedCookie(csrf_);
-    stored_ = signedIn();
-    status_ = stored_ ? QStringLiteral("已从钥匙串恢复会话") : QStringLiteral("使用哔哩哔哩 App 扫码登录");
+    status_ = QStringLiteral("使用哔哩哔哩 App 扫码登录");
+    if (storage == Storage::Platform) {
+        const auto record = BiliSessionStore::load();
+        if (!record.isEmpty()) {
+            const auto restored = restoreSession(record);
+            session_ = restored.session;
+            csrf_ = restored.csrf;
+            stored_ = signedIn();
+            if (stored_) {
+                status_ = QStringLiteral("已自动恢复哔哩哔哩登录");
+            } else {
+                BiliSessionStore::clear();
+                status_ = QStringLiteral("登录已失效，请重新扫码");
+            }
+        }
+    }
     pollTimer_.setSingleShot(true);
     connect(&pollTimer_, &QTimer::timeout, this, &BiliAccount::poll);
     expiryTimer_.setSingleShot(true);
@@ -472,13 +415,20 @@ void BiliAccount::verify(const QNetworkCookie &candidate, const QNetworkCookie &
         if (!refreshing) {
             session_ = candidate;
             csrf_ = csrf;
-            stored_ = storage_ == Storage::Platform && storeCookie(session_, csrf_);
+            if (storage_ == Storage::Platform) {
+                // Bound credentials without Expires once, never extend them on restart.
+                if (session_.isSessionCookie())
+                    session_.setExpirationDate(QDateTime::currentDateTimeUtc().addDays(30));
+                stored_ = BiliSessionStore::save(sessionRecord(session_, csrf_));
+                if (!stored_)
+                    BiliSessionStore::clear();
+            }
             watchExpiry();
         }
         userId_ = uid;
         displayName_ = data.value(u"uname"_s).toString().trimmed().left(80);
         avatar_ = BiliUrl::image(data.value(u"face"_s).toString());
-        finish(stored_ ? QStringLiteral("已登录哔哩哔哩 · 会话保存在钥匙串")
+        finish(stored_ ? QStringLiteral("已登录哔哩哔哩 · 下次打开将自动登录")
                        : QStringLiteral("已登录哔哩哔哩 · 仅在本次运行中有效"));
         if (changedUser)
             emit sessionChanged();
@@ -551,7 +501,7 @@ void BiliAccount::clearSession(const QString &status)
     userId_.clear();
     displayName_.clear();
     avatar_ = QUrl();
-    const bool removed = storage_ == Storage::Memory || forgetCookie();
-    finish(removed ? status : QStringLiteral("已退出，会话在钥匙串中无法删除"));
+    const bool removed = storage_ == Storage::Memory || BiliSessionStore::clear();
+    finish(removed ? status : QStringLiteral("已退出，但无法清除系统中保存的登录信息"));
     emit sessionChanged();
 }

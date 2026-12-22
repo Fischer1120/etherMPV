@@ -53,6 +53,10 @@ Popup {
         else if (favorites && hasProfile) library.loadFolders()
         else if (watchLater && hasProfile) library.loadWatchLater()
     }
+    function loadAfterSessionChange() {
+        if (visible && !library.busy && (page === "feed" || (paged && hasProfile)))
+            load()
+    }
     onOpened: load()
     onClosed: {
         feedback = ""
@@ -63,8 +67,8 @@ Popup {
         target: hub.profile
         function onSessionChanged() {
             hub.feedback = ""
-            if (hub.visible && (hub.page === "feed" || (hub.paged && hub.hasProfile)))
-                hub.load()
+            // BiliLibrary clears the previous account's requests on the same signal.
+            Qt.callLater(hub.loadAfterSessionChange)
         }
     }
     Connections {

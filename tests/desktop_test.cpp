@@ -1,5 +1,6 @@
 #include "account/BiliAccount.h"
 #include "account/BiliLibrary.h"
+#include "account/BiliSessionStore.h"
 #include "account/BiliUrl.h"
 #include "danmaku/Danmaku.h"
 #include "online/OnlineResolver.h"
@@ -14,6 +15,9 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QScopeGuard>
+#include <QSettings>
+#include <QTemporaryDir>
 #include <QtTest>
 #include <memory>
 
@@ -342,6 +346,9 @@ private slots:
         QTest::newRow("commentClock") << "commentClock";
         QTest::newRow("hub") << "hub";
         QTest::newRow("watchLater") << "watchLater";
+#ifdef Q_OS_WIN
+        QTest::newRow("restored") << "restored";
+#endif
         if (qEnvironmentVariableIsSet("ETHERMPV_TEST_BILIBILI"))
             QTest::newRow("feed") << "feed";
     }
@@ -355,7 +362,15 @@ private slots:
         BiliTestNetwork mock;
         OnlineResolver resolver;
         auto *live = resolver.networkManager();
-        BiliAccount account(mock, BiliAccount::Storage::Memory);
+        QTemporaryDir profileDir;
+        if (scenario == "restored") {
+            QVERIFY(profileDir.isValid());
+            QSettings::setDefaultFormat(QSettings::IniFormat);
+            QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profileDir.path());
+            QVERIFY(BiliSessionStore::save(R"({"session":"test-session-only-12345","expires":4102444800})"));
+        }
+        const auto resetFormat = qScopeGuard([] { QSettings::setDefaultFormat(QSettings::NativeFormat); });
+        BiliAccount account(mock, scenario == "restored" ? BiliAccount::Storage::Platform : BiliAccount::Storage::Memory);
         BiliLibrary library(account, scenario == "feed" ? *live : static_cast<QNetworkAccessManager &>(mock));
         QQmlComponent stub(&engine, QUrl::fromLocalFile(QFINDTESTDATA("PlaybackStub.qml")));
         QVERIFY2(stub.isReady(), qPrintable(stub.errorString()));
@@ -444,6 +459,20 @@ private slots:
             capture("home");
             click("biliHome");
             QTRY_VERIFY(hub->property("opened").toBool());
+            if (scenario == "restored") {
+                QTRY_COMPARE(account.displayName(), u"测试账号"_s);
+                QTRY_COMPARE(library.videos().size(), 2);
+                QCOMPARE(mock.requests.size(), 2);
+                QVERIFY(mock.requests.first().url().path().endsWith("/nav"));
+                QVERIFY(mock.requests.last().url().path().endsWith("/rcmd"));
+                click("accountTab");
+                auto *status = window->findChild<QQuickItem *>("profileStatus");
+                QVERIFY(status && status->property("text").toString().contains(u"自动登录"));
+                capture("restored");
+                click("logoutButton");
+                QVERIFY(BiliSessionStore::load().isEmpty());
+                return;
+            }
             QTRY_VERIFY_WITH_TIMEOUT(!library.busy(), 15000);
             QVERIFY2(!library.videos().isEmpty(), qPrintable(library.error()));
             QVERIFY(!window->property("playbackKeys").toBool());

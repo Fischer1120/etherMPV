@@ -56,6 +56,12 @@ jobs:
           if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-sources
+          path: out/sources/
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
         if: success() || failure()
         with:
           name: Windows-x64
@@ -77,7 +83,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake meson ninja-build pkg-config python3-jinja2 libass-dev libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libegl-dev libgl-dev libva-dev libdrm-dev libx11-dev libxext-dev libxpresent-dev libxrandr-dev libxv-dev libxss-dev libxinerama-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev wayland-protocols liblcms2-dev libluajit-5.1-dev libcurl4-openssl-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libshaderc-dev libfuse2t64
+          sudo apt-get install -y cmake meson ninja-build pkg-config python3-jinja2 libass-dev libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libegl-dev libgl-dev libva-dev libdrm-dev libx11-dev libxext-dev libxpresent-dev libxrandr-dev libxv-dev libxss-dev libxinerama-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev wayland-protocols liblcms2-dev libluajit-5.1-dev libcurl4-openssl-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libshaderc-dev libfuse2t64 libsecret-1-dev gnome-keyring dbus-daemon
           mkdir -p .work/bin
           for tool in linuxdeploy linuxdeploy-plugin-qt; do
             curl -fsSL --retry 3 "https://github.com/linuxdeploy/$tool/releases/download/continuous/$tool-x86_64.AppImage" -o ".work/bin/$tool"
@@ -87,6 +93,14 @@ jobs:
       - run: scripts/build-desktop.sh
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
+      - name: Restore login across processes using a disposable Secret Service
+        run: |
+          export HOME="$RUNNER_TEMP/keyring-home" XDG_RUNTIME_DIR="$RUNNER_TEMP/keyring-runtime"
+          mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
+          dbus-run-session -- bash -euc '
+            printf "%s" "ci-only" | gnome-keyring-daemon --unlock --components=secrets
+            ETHERMPV_TEST_KEYRING=1 ctest --test-dir build -R "^session$" --output-on-failure
+          '
       - name: Verify Linux OpenGL playback
         run: |
           sudo apt-get install -y xvfb xauth libgl1-mesa-dri ffmpeg
@@ -122,3 +136,13 @@ jobs:
           ffmpeg -v error -f lavfi -i color=red:size=320x180:rate=24 -t 35 clip.y4m
           MPVDESKTOP_BENCH=30 MPVDESKTOP_PRESET=3 ./scripts/smoke-mac.sh "$PWD/clip.y4m" >player.log 2>&1 || { rc=$?; cat player.log; exit "$rc"; }
           python3 tests/check-playback.py player.log .work/smoke
+      - name: Restore login across processes using a disposable Keychain
+        run: |
+          keychain="$RUNNER_TEMP/etherMPV-test.keychain-db"
+          password=$(uuidgen)
+          security create-keychain -p "$password" "$keychain"
+          trap 'security delete-keychain "$keychain"' EXIT
+          security unlock-keychain -p "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+          ETHERMPV_TEST_KEYRING=1 ctest --test-dir build -R '^session$' --output-on-failure

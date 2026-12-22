@@ -5,11 +5,11 @@ etherMPV 是一款基于 libmpv、Qt Quick 和 C++20 的桌面播放器，支持
 
 ![etherMPV 首页](docs/home.png)
 
-当前发布的是 **0.1.0 源码预览版**，面向 Windows x64、macOS 和 Linux。请参阅[构建说明](#从源码构建)和[播放测试结果](docs/playback.md)。此版本不附带预编译安装包。
+**etherMPV 0.1.0** 面向 Windows x64、macOS 和 Linux。请在[发布页](https://github.com/Fischer1120/etherMPV/releases)查看当前可用的下载文件。其他平台可参阅[构建说明](#从源码构建)和[播放测试结果](docs/playback.md)。
 
-## Windows x64 试用
+## Windows x64 安装
 
-构建后，运行 `etherMPV-Windows-x64-Setup.exe` 安装，或完整解压 `etherMPV-Windows-x64-Portable.zip` 后双击 `etherMPV.exe`。安装版会注册浏览器唤起协议。构建脚本不进行代码签名。
+运行 `etherMPV-Windows-x64-Setup.exe` 安装，或完整解压 `etherMPV-Windows-x64-Portable.zip` 后双击 `etherMPV.exe`。安装版会注册浏览器唤起协议。Windows 程序未经代码签名，请核对发布页的 `SHA256SUMS.txt`。
 
 播放视频后按 F2，点“…”进入“渲染统计”，可查看渲染器、硬件解码和掉帧。首次测试建议先用均衡档。
 
@@ -47,7 +47,11 @@ Windows 版在播放时持续请求保持亮屏，暂停后停止请求。收到
 - **账号管理**中点“生成二维码”，用哔哩哔哩 App 扫码并在手机上确认。登录后可查看头像、昵称和 UID，刷新资料或退出登录。离开扫码页会取消尚未完成的登录。
 - **我的收藏**展示当前账号创建的收藏夹，支持切换收藏夹和翻页。这里仅浏览可播放的视频，不会更改站内收藏。
 
-Windows 和 Linux 仅在本次运行中保留登录信息。macOS 优先使用钥匙串，保存失败时仅保留本次会话。退出登录会清除播放器内的账号、稍后再看和收藏数据，不影响站内列表及浏览器或手机上的登录。
+扫码确认后，账号管理页显示“下次打开将自动登录”。重启播放器即可使用当前账号打开视频链接，不需要先进入账号页。Windows 安装版与便携版在同一系统用户下共享登录，复制便携目录不会带走登录信息。升级前只在内存中保留登录的版本需要再扫码一次。
+
+Windows 使用当前用户的 DPAPI 加密，macOS 使用系统钥匙串，Linux 需要可用的 Secret Service 密钥环。系统无法安全保存时，页面会提示“仅在本次运行中有效”。有效期以哔哩哔哩返回的时间为准，未指定期限时最多保留 30 天。网络暂时不可用时可稍后重试。会话到期、站点撤销登录或手动退出后需要重新扫码。
+
+共用电脑请在“账号管理”中点“退出登录”。这会清除本机播放器保存的会话及当前窗口内的账号、稍后再看和收藏数据，不影响站内列表及浏览器或手机上的登录。
 
 Chrome 或 Edge 用户可在扩展管理页打开开发者模式，选择“加载已解压的扩展程序”，指定 `browser/chromium`。Firefox 用户可在 `about:debugging#/runtime/this-firefox` 临时加载 `browser/firefox/manifest.json`，重启后需要重新加载。使用压缩包时先解压。然后在支持的页面点击扩展按钮，或右键点击链接，选择“用 etherMPV 打开链接”。
 
@@ -89,10 +93,18 @@ ctest --test-dir build --output-on-failure
 
 Windows x64 和 Ubuntu 24.04 可在自己的仓库中手动运行 [Desktop packages](.github/workflows/desktop.yml)。默认构建 Windows，勾选附加平台可同时构建 Linux AppImage 并测试 macOS。Windows 工作流自动准备 UCRT64 工具链，使用 PowerShell 调用 Inno Setup 和执行软件渲染测试。Linux 使用 X11 和 OpenGL，构建时自动检测 Wayland 依赖。要测试安装版和便携版，在同一分支、同一提交下手动运行 [Windows package test](.github/workflows/windows-test.yml)，填入成功构建的运行编号，保留空白的发布标签。
 
-CTest 默认用模拟响应测试扫码、账号、推荐、稍后再看和收藏流程，无需登录。设置环境变量 `ETHERMPV_TEST_BILIBILI=1` 后再运行 `ctest --test-dir build -R desktop --output-on-failure`，可额外检查真实二维码生成和轮询、公开推荐、封面加载及视频解析。联网测试不读取本机保存的哔哩哔哩会话，也不会向真实账号添加视频。
+Linux 构建时安装 `libsecret-1-dev` 以启用登录保存。运行时需有提供 Secret Service 的服务，例如已解锁的 GNOME Keyring。
+
+CTest 默认用模拟响应测试扫码、账号、推荐、稍后再看和收藏流程，无需登录。Windows 会在临时目录中测试 DPAPI 跨进程恢复。macOS 和 Linux 的跨进程测试使用 CI 的独立钥匙串或密钥环。设置环境变量 `ETHERMPV_TEST_BILIBILI=1` 后再运行 `ctest --test-dir build -R desktop --output-on-failure`，可额外检查真实二维码生成和轮询、公开推荐、封面加载及视频解析。联网测试不读取本机保存的哔哩哔哩会话，也不会向真实账号添加视频。
 
 ## 许可与来源
 
 项目采用 [GPLv3](LICENSE)。弹幕布局、去重和 XML 读取改编自 [KikoPlay](https://github.com/KikoPlayProject/KikoPlay)，具体改动见 [弹幕代码说明](src/danmaku/NOTICE)。渲染面板参考 [Tigerest-Theater](https://github.com/Tigerest/Tigerest-Theater)，内置着色器来源及许可见 [着色器说明](shaders/NOTICE)。二维码使用 [Nayuki 的 QR Code generator](src/account/qrcodegen.hpp)。交互与网页播放参考 [IINA](https://github.com/iina/iina) 和 [IINA+](https://github.com/xjbeta/iina-plus)。
 
-本版使用 igv 的 LGPLv3+ 版 SSimDownscaler。公开分发二进制包前，需同时提供所捆绑依赖的对应源码和许可材料。
+本版使用 igv 的 LGPLv3+ 版 SSimDownscaler。Windows 包内的 `third_party/DEPENDENCIES.json` 列出 DLL、版本和对应源码包，随包提供依赖许可材料。公开分发二进制包时请同时提供所捆绑依赖的对应源码和许可材料。
+
+### 准备 Windows 发布草稿
+
+1. 在目标分支运行 Desktop packages，勾选 Linux 和 macOS 测试。打包时根据实际部署的 DLL 查找许可。对于未随系统包安装的许可文本，构建脚本会下载并验证对应 MSYS2 源码包，再从中读取。
+2. 在同一分支和提交运行 Windows package test，填写上一步的运行编号。留空发布标签只测试安装和播放。填写与项目版本对应的正式标签（如 `v0.1.0`）还会核对依赖清单、验证源码包签名、打包源码并生成 SHA-256 清单。
+3. 在功能分支上运行只验证打包流程。在 `main` 上指定标签会创建未公开的 GitHub Release 草稿。发布前请核对附件、版本及发布说明。测试版标签（如 `v0.1.0-windows.1`）只生成测试包草稿。

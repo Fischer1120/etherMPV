@@ -7,7 +7,7 @@ on:
         type: string
         required: true
       draft_tag:
-        description: Optional prerelease tag (leave blank to only run the tests)
+        description: Optional vX.Y.Z or vX.Y.Z-windows.N draft tag (only main creates drafts)
         required: false
         type: string
 permissions:
@@ -101,26 +101,73 @@ jobs:
             } finally { $bitmap.Dispose() }
           }
 
-  draft:
+  materials:
     needs: verify
-    if: inputs.draft_tag != '' && github.ref == 'refs/heads/main'
+    if: inputs.draft_tag != ''
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: read
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Check release version
+        env:
+          TAG: ${{ inputs.draft_tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-windows\.[0-9]+)?$ ]]
+          version="${TAG#v}"
+          grep -F "project(etherMPV VERSION ${version%%-*} LANGUAGES CXX)" CMakeLists.txt
+          grep -Fx "AppVersion=${version%%-*}" packaging/windows/setup.iss
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.run }}
           name: Windows-x64
           path: assets
-      - name: Validate x64 libraries and compute SHA-256
-        run: python3 packaging/windows/validate.py assets
+      - uses: actions/download-artifact@v4
+        if: "!contains(inputs.draft_tag, '-')"
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run }}
+          name: Windows-sources
+          path: sources
+      - name: Check DLL inventory and collect signed MSYS2 sources
+        env:
+          TAG: ${{ inputs.draft_tag }}
+        run: |
+          python3 packaging/windows/validate.py assets
+          if [[ "$TAG" != *-* ]]; then
+            python3 packaging/windows/sources.py sources assets
+            (cd assets && sha256sum DEPENDENCIES.json *.exe *.zip > SHA256SUMS.txt)
+          fi
+          (cd assets && sha256sum --check SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: Windows-release-assets
+          path: assets/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  draft:
+    needs: [verify, materials]
+    if: inputs.draft_tag != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Windows-release-assets
+          path: assets
+      - name: Verify staged assets
+        run: cd assets && sha256sum --check SHA256SUMS.txt
       - name: Prepare release for review
         env:
           GH_TOKEN: ${{ github.token }}
@@ -128,9 +175,14 @@ jobs:
           COMMIT: ${{ needs.verify.outputs.commit }}
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-windows\.[0-9]+$ ]]
           [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
-          gh release create "$TAG" --target "$COMMIT" --draft --prerelease \
-            --title "etherMPV ${TAG%%-*} · Windows x64 测试版" \
-            --notes-file packaging/windows/release.md \
-            assets/etherMPV-Windows-x64-Setup.exe assets/etherMPV-Windows-x64-Portable.zip assets/SHA256SUMS.txt
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-windows\.[0-9]+$ ]]; then
+            gh release create "$TAG" --target "$COMMIT" --draft --prerelease \
+              --title "etherMPV ${TAG%%-*} · Windows x64 测试版" \
+              --notes-file packaging/windows/release.md assets/*
+          else
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            test -s assets/etherMPV-Windows-x64-Sources-01.zip
+            gh release create "$TAG" --target "$COMMIT" --draft \
+              --title "etherMPV $TAG" --notes-file packaging/windows/stable.md assets/*
+          fi
