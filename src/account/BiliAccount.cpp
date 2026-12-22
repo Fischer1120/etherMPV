@@ -1,4 +1,5 @@
 #include "BiliAccount.h"
+#include "BiliUrl.h"
 #include "qrcodegen.hpp"
 
 #include <QBuffer>
@@ -9,7 +10,6 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPointer>
-#include <QRegularExpression>
 #include <QSettings>
 #include <QUrlQuery>
 
@@ -27,11 +27,7 @@ constexpr auto cookieName = "SESSDATA";
 constexpr int maxReplyBytes = 128 * 1024;
 constexpr int qrLifetimeMs = 180000;
 
-bool isOrigin(const QUrl &url, QStringView host)
-{
-    return url.isValid() && url.scheme() == u"https" && url.host() == host
-        && url.port(443) == 443 && url.userInfo().isEmpty();
-}
+using BiliUrl::isOrigin;
 
 bool isExchangeUrl(const QUrl &url)
 {
@@ -307,14 +303,15 @@ void BiliAccount::startLogin()
     emit changed();
 
     get(QUrl(u"https://passport.bilibili.com/x/passport-login/web/qrcode/generate?source=main-fe-header"_s), [this](QNetworkReply *reply) {
+        if (reply->error() != QNetworkReply::NoError) {
+            finish(QStringLiteral("无法连接哔哩哔哩登录服务，请检查网络后重试"));
+            return;
+        }
         const auto data = dataFrom(reply);
         const auto scanUrl = QUrl(data.value(u"url"_s).toString(), QUrl::StrictMode);
         const auto key = data.value(u"qrcode_key"_s).toString();
-        static const QRegularExpression keyPattern(u"^[A-Za-z0-9_-]{16,128}$"_s);
-        if (reply->error() != QNetworkReply::NoError || !keyPattern.match(key).hasMatch()
-            || !isOrigin(scanUrl, passport) || !scanUrl.path().startsWith(u"/h5-app/passport/login/")
-            || scanUrl.toEncoded().size() > 512 || QUrlQuery(scanUrl).queryItemValue(u"qrcode_key"_s) != key) {
-            finish(QStringLiteral("无法获取二维码，请稍后重试"));
+        if (!BiliUrl::validScanUrl(scanUrl, key)) {
+            finish(QStringLiteral("登录服务未返回有效的扫码地址，请重新获取"));
             return;
         }
         qrImage_ = qrFor(scanUrl);

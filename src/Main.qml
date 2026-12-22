@@ -24,12 +24,14 @@ ApplicationWindow {
     property bool compact: false
     property bool pin: false
     property bool controls: true
+    readonly property bool canHideControls: activeMedia && player.playing
+        && !progress.pressed && !volumeSlider.pressed && !speeds.visible && !pressTracker.active
+    onCanHideControlsChanged: wake()
     property bool closeReady: false
     onClosing: event => { event.accepted = closeReady || player.prepareClose() }
     property rect previous: Qt.rect(0,0,0,0)
     property bool activeMedia: player.title.length > 0
     property bool commentsOnly: false
-    property bool seeking: false
     property var queue: []
     property int current: -1
     property real clockTime: 0
@@ -95,7 +97,11 @@ ApplicationWindow {
     function openLink(manual) {
         commentsOnly=manual; linkText.text="";linkPopup.open();linkText.forceActiveFocus()
     }
-    function wake() { controls=true; hideTimer.restart() }
+    function wake() {
+        controls = true
+        if (canHideControls) hideTimer.restart()
+        else hideTimer.stop()
+    }
     function full() { if(visibility===Window.FullScreen)showNormal();else showFullScreen() }
     function mini() {
         if(!compact){previous=Qt.rect(x,y,width,height);panel="";compact=true;width=440;height=248}
@@ -127,7 +133,7 @@ ApplicationWindow {
         running: player.playing && dm.visible && dm.count>0 && root.visible && root.visibility!==Window.Minimized
         onTriggered: root.clockTime = Math.min(player.position+0.12,root.clockTime+frameTime*player.speed)
     }
-    Timer {id: hideTimer; interval: 2300; onTriggered: if(!barHover.hovered && player.playing) root.controls=false}
+    Timer { id: hideTimer; interval: 3000; onTriggered: if (root.canHideControls) root.controls = false }
     Timer {id: noteTimer; interval: 3500}
     Timer {interval: 15000;repeat:true;running:player.playing; onTriggered: player.snapshotPosition()}
     Shortcut {sequences: [StandardKey.Open]; onActivated: mediaDialog.open()}
@@ -138,7 +144,7 @@ ApplicationWindow {
     Shortcut {sequence: "Right"; enabled: !linkPopup.opened && !blockFilter.activeFocus; onActivated: player.seek(player.position+5)}
     Shortcut {sequence: "F"; enabled: !linkPopup.opened && !blockFilter.activeFocus; onActivated: root.full()}
     Shortcut {sequence: "D"; enabled: !linkPopup.opened && !blockFilter.activeFocus; onActivated: prefs.showComments=!prefs.showComments}
-    Shortcut {sequence: "Escape"; onActivated: { if(root.panel)root.panel="";else if(root.compact)root.mini();else root.showNormal()}}
+    Shortcut {sequence: "Escape"; enabled: !speeds.visible; onActivated: { if(root.panel)root.panel="";else if(root.compact)root.mini();else root.showNormal()}}
     Dialogs.FileDialog {
         id: mediaDialog
         fileMode: Dialogs.FileDialog.OpenFiles
@@ -235,7 +241,17 @@ ApplicationWindow {
             density:prefs.density; area:prefs.area; blocked:prefs.blocked; avoidSubtitles:prefs.protectSub
             bold:prefs.bold;outlined:prefs.outline
         }
-        HoverHandler {onPointChanged:root.wake()}
+        HoverHandler {
+            // A layout change can deliver another hover event under a stationary mouse.
+            property point lastPosition: Qt.point(-1, -1)
+            onPointChanged: {
+                const p = point.scenePosition
+                if (p.x === lastPosition.x && p.y === lastPosition.y) return
+                lastPosition = p
+                root.wake()
+            }
+        }
+        PointHandler { id: pressTracker; acceptedButtons: Qt.AllButtons; onActiveChanged: root.wake() }
         MouseArea {
             anchors.fill:parent; enabled:root.activeMedia
             onClicked:clickDelay.restart()
@@ -259,19 +275,18 @@ ApplicationWindow {
             }
         }
         Rectangle {
-            id:bar; width:Math.min(canvas.width-30,620); height:86; radius:16
+            id:bar; objectName: "playbackBar"; width:Math.min(canvas.width-30,620); height:86; radius:16
             anchors.horizontalCenter:parent.horizontalCenter; anchors.bottom:parent.bottom;anchors.bottomMargin:20
             color:"#ed1b1d24"; border.color:"#36ffffff"
             opacity:root.activeMedia && (root.controls||!player.playing) ? 1:0;visible:opacity>0
             Behavior on opacity{NumberAnimation{duration:160}}
-            HoverHandler{id:barHover;onHoveredChanged:root.wake()}
             ColumnLayout {
                 anchors.fill:parent;anchors.margins:12;spacing:3
                 RowLayout {
                     Layout.fillWidth:true
                     TextLabel{text:root.stamp(player.position);font.pixelSize:11}
                     ScaleBar {
-                        id:progress; Layout.fillWidth:true; from:0; to:Math.max(1,player.duration)
+                        id:progress; objectName: "progress"; Layout.fillWidth:true; from:0; to:Math.max(1,player.duration)
                         enabled:player.duration>0
                         value:player.position
                         live:false
@@ -288,10 +303,38 @@ ApplicationWindow {
                     ActionButton {symbol:player.playing?"pause":"play";iconSize:23;hint:"播放 / 暂停";onClicked:player.toggle()}
                     ActionButton {symbol:"next";hint:"下一个或快进 5 秒";onClicked:root.step(1)}
                     ActionButton {symbol:"volume";visible:bar.width>470;hint:"静音";onClicked:player.setVolume(player.volume?0:65)}
-                    ScaleBar {visible:bar.width>470;Layout.preferredWidth:80;from:0;to:130;value:player.volume;onMoved:player.setVolume(value)}
+                    ScaleBar {id:volumeSlider;visible:bar.width>470;Layout.preferredWidth:80;from:0;to:130;value:player.volume;onMoved:player.setVolume(value)}
                     Item {Layout.fillWidth:true}
-                    ActionButton{text:player.speed+"×";visible:bar.width>360;hint:"播放速度";onClicked:speeds.open()
-                        Menu {id:speeds;y:-height; Repeater {model:[0.5,0.75,1,1.25,1.5,2,3];delegate:MenuItem{required property real modelData;text:modelData+"×";onTriggered:player.setSpeed(modelData)}}}
+                    ActionButton {
+                        id: speedButton
+                        objectName: "speedButton"
+                        text: player.speed + "×"
+                        visible: bar.width > 360
+                        selected: speeds.visible
+                        hint: speeds.visible ? "" : "播放速度"
+                        onClicked: speeds.visible ? speeds.close() : speeds.open()
+                        onVisibleChanged: if (!visible) speeds.close()
+                        Menu {
+                            id: speeds
+                            objectName: "speedMenu"
+                            parent: speedButton
+                            y: -height
+                            popupType: Popup.Item
+                            modal: false
+                            // Leave a press on the trigger for its click handler to toggle.
+                            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                            Repeater {
+                                model: [0.5, 0.75, 1, 1.25, 1.5, 2, 3]
+                                delegate: MenuItem {
+                                    required property real modelData
+                                    text: modelData + "×"
+                                    checkable: true
+                                    autoExclusive: true
+                                    checked: player.speed === modelData
+                                    onTriggered: player.setSpeed(modelData)
+                                }
+                            }
+                        }
                     }
                     ActionButton{symbol:"comments";selected:prefs.showComments;visible:bar.width>360;hint:"弹幕开关  D";onClicked:prefs.showComments=!prefs.showComments}
                     ActionButton{symbol:"pin";selected:root.compact;hint:"迷你窗口";onClicked:root.mini()}
