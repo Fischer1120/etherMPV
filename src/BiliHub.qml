@@ -1,0 +1,285 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import "render"
+
+Popup {
+    id: hub
+    required property var profile
+    required property var library
+    property string page: "feed"
+    readonly property bool favorites: page === "favorites"
+    readonly property bool needsLogin: favorites && !profile.signedIn
+    readonly property bool hasProfile: profile.signedIn && profile.userId.length > 0
+    readonly property bool awaitingProfile: page !== "account" && profile.signedIn && !hasProfile
+    signal playRequested(string url)
+
+    DesktopTheme { id: theme }
+    anchors.centerIn: parent
+    width: Math.min(1160, parent.width - 32)
+    height: Math.min(830, parent.height - 32)
+    padding: width < 760 ? 16 : 24
+    modal: true
+    focus: true
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    background: Rectangle {
+        color: "#171920"
+        border.color: theme.border
+        radius: 18
+    }
+    Overlay.modal: Rectangle { color: "#a008090d" }
+
+    function present(section) {
+        page = section
+        open()
+    }
+    function navigate(section) {
+        if (page === section) return
+        profile.cancelLogin()
+        library.clear()
+        page = section
+        load()
+    }
+    function load() {
+        if (profile.signedIn && !hasProfile) profile.refreshProfile()
+        else if (page === "feed") library.loadRecommendations()
+        else if (favorites && hasProfile) library.loadFolders()
+    }
+    onOpened: load()
+    onClosed: {
+        profile.cancelLogin()
+        library.clear()
+    }
+    Connections {
+        target: hub.profile
+        function onSessionChanged() {
+            if (hub.visible && (hub.page === "feed" || (hub.favorites && hub.hasProfile)))
+                hub.load()
+        }
+    }
+
+    component Caption: Text {
+        textFormat: Text.PlainText
+        color: theme.muted
+        font.pixelSize: 13
+        elide: Text.ElideRight
+    }
+    component Tab: Button {
+        id: tab
+        required property string section
+        readonly property bool active: hub.page === section
+        objectName: section + "Tab"
+        implicitWidth: 88
+        implicitHeight: 38
+        hoverEnabled: true
+        Accessible.name: text
+        Accessible.role: Accessible.PageTab
+        Accessible.selected: active
+        onClicked: hub.navigate(section)
+        background: Rectangle {
+            radius: theme.radius
+            color: tab.active ? theme.accentSurface : tab.hovered ? theme.hover : "transparent"
+            border.color: tab.visualFocus ? theme.accent : "transparent"
+        }
+        contentItem: Caption {
+            text: tab.text
+            font.pixelSize: 14
+            font.weight: tab.active ? Font.DemiBold : Font.Normal
+            color: tab.active ? theme.accent : theme.muted
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    contentItem: ColumnLayout {
+        spacing: 14
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            Image {
+                source: "icons/discover.svg"
+                sourceSize: Qt.size(52, 52)
+                Layout.preferredWidth: 26
+                Layout.preferredHeight: 26
+            }
+            Caption {
+                text: "哔哩哔哩"
+                color: theme.fg
+                font.pixelSize: 19
+                font.weight: Font.DemiBold
+                Layout.rightMargin: 16
+            }
+            Tab { section: "feed"; text: "推荐视频" }
+            Tab { section: "favorites"; text: "我的收藏" }
+            Tab { section: "account"; text: "账号管理" }
+            Item { Layout.fillWidth: true }
+            ActionButton {
+                objectName: "closeHub"
+                symbol: "close"
+                hint: "关闭  Esc"
+                onClicked: hub.close()
+            }
+        }
+        Rectangle { Layout.fillWidth: true; height: 1; color: theme.line }
+        BiliProfile {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: hub.page === "account"
+            profile: hub.profile
+            onBrowse: section => hub.navigate(section)
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: hub.page !== "account"
+            spacing: 12
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !hub.needsLogin && !hub.awaitingProfile
+                spacing: 10
+                Caption {
+                    visible: !hub.favorites
+                    text: hub.profile.signedIn ? "为你推荐" : "大家都在看"
+                    color: theme.fg
+                    font.pixelSize: 17
+                    font.weight: Font.DemiBold
+                }
+                Caption {
+                    visible: !hub.favorites && !hub.profile.signedIn && hub.width >= 730
+                    text: "登录后可查看个性化推荐和收藏"
+                    color: theme.quiet
+                }
+                ComboBox {
+                    id: folders
+                    objectName: "folderPicker"
+                    Accessible.name: "收藏夹"
+                    visible: hub.favorites && count > 0
+                    Layout.preferredWidth: Math.min(300, hub.availableWidth * 0.38)
+                    Layout.preferredHeight: 34
+                    model: hub.library.folders
+                    currentIndex: hub.library.folderIndex
+                    onActivated: index => hub.library.selectFolder(index)
+                    indicator: Text {
+                        x: folders.width - width - 12
+                        y: (folders.height - height) / 2
+                        text: "⌄"
+                        color: theme.muted
+                        font.pixelSize: 16
+                    }
+                    contentItem: Caption {
+                        leftPadding: 10
+                        rightPadding: 16
+                        text: folders.displayText
+                        color: theme.fg
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    delegate: ItemDelegate {
+                        required property int index
+                        required property string modelData
+                        width: folders.width
+                        highlighted: folders.highlightedIndex === index
+                        contentItem: Caption { text: modelData; color: theme.fg }
+                    }
+                    background: Rectangle { radius: 7; color: theme.raised; border.color: theme.border }
+                }
+                Item { Layout.fillWidth: true }
+                ActionButton {
+                    visible: !hub.favorites && !hub.profile.signedIn
+                    text: "扫码登录"
+                    onClicked: hub.navigate("account")
+                }
+                ActionButton {
+                    visible: hub.favorites && (hub.library.page > 1 || hub.library.hasNext)
+                    text: "上一页"
+                    enabled: !hub.library.busy && hub.library.page > 1
+                    onClicked: hub.library.loadPage(hub.library.page - 1)
+                }
+                Caption {
+                    visible: hub.favorites && (hub.library.page > 1 || hub.library.hasNext)
+                    text: "第 " + hub.library.page + " 页"
+                }
+                ActionButton {
+                    objectName: "nextPage"
+                    visible: hub.favorites && (hub.library.page > 1 || hub.library.hasNext)
+                    text: "下一页"
+                    enabled: !hub.library.busy && hub.library.hasNext
+                    onClicked: hub.library.loadPage(hub.library.page + 1)
+                }
+                ActionButton {
+                    objectName: "reloadLibrary"
+                    text: hub.favorites ? "刷新" : "换一批"
+                    symbol: "reload"
+                    iconSize: 16
+                    enabled: !hub.library.busy
+                    onClicked: hub.load()
+                }
+            }
+            Caption {
+                Layout.fillWidth: true
+                visible: hub.library.error.length > 0 && grid.count > 0
+                text: hub.library.error
+                color: theme.errorColor
+            }
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                GridView {
+                    id: grid
+                    objectName: "biliGrid"
+                    anchors.fill: parent
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    readonly property int columns: Math.max(2, Math.min(4, Math.floor(width / 230)))
+                    cellWidth: Math.floor((width - 4) / columns)
+                    cellHeight: Math.round((cellWidth - 14) * 9 / 16) + 92
+                    model: hub.library.videos
+                    onModelChanged: positionViewAtBeginning()
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    delegate: BiliVideoCard {
+                        required property var modelData
+                        required property int index
+                        objectName: "videoCard" + index
+                        width: grid.cellWidth - 14
+                        height: grid.cellHeight - 12
+                        video: modelData
+                        onClicked: {
+                            const link = video.url
+                            hub.close()
+                            hub.playRequested(link)
+                        }
+                    }
+                }
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    running: hub.visible && (hub.library.busy || (hub.awaitingProfile && hub.profile.busy))
+                }
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    width: Math.min(380, parent.width)
+                    visible: !grid.count && !hub.library.busy && !hub.profile.busy
+                    spacing: 16
+                    Caption {
+                        objectName: "libraryMessage"
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        color: hub.library.error ? theme.errorColor : theme.muted
+                        font.pixelSize: 15
+                        text: hub.needsLogin ? "登录后可以查看你的收藏夹"
+                            : hub.awaitingProfile ? hub.profile.status
+                            : hub.library.error || (!hub.favorites ? "暂时没有可播放的推荐视频"
+                                : folders.count ? "这一页没有可播放的视频" : "还没有收藏夹")
+                    }
+                    ActionButton {
+                        objectName: "libraryAction"
+                        Layout.alignment: Qt.AlignHCenter
+                        selected: true
+                        text: hub.needsLogin ? "前往登录" : "重新加载"
+                        onClicked: hub.needsLogin ? hub.navigate("account") : hub.load()
+                    }
+                }
+            }
+        }
+    }
+}

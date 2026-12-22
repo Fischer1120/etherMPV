@@ -59,10 +59,10 @@ if(BUILD_TESTING)
     target_link_libraries(danmaku_test PRIVATE Qt6::Quick Qt6::Test)
     add_test(NAME danmaku COMMAND danmaku_test -platform offscreen)
     add_executable(desktop_test tests/desktop_test.cpp
-        src/account/BiliAccount.cpp src/account/qrcodegen.cpp
-        src/danmaku/Danmaku.cpp src/render/RenderProfiles.cpp)
+        src/account/BiliAccount.cpp src/account/BiliLibrary.cpp src/account/qrcodegen.cpp
+        src/danmaku/Danmaku.cpp src/online/OnlineResolver.cpp src/render/RenderProfiles.cpp)
     target_include_directories(desktop_test PRIVATE src)
-    target_link_libraries(desktop_test PRIVATE Qt6::QuickControls2 Qt6::Quick Qt6::Network Qt6::Test)
+    target_link_libraries(desktop_test PRIVATE Qt6::QuickControls2 Qt6::Quick Qt6::Network Qt6::WebSockets Qt6::Test)
     if(APPLE)
         target_link_libraries(desktop_test PRIVATE "-framework Security")
     endif()

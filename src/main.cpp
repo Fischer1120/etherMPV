@@ -1,5 +1,6 @@
 #include "Player.h"
 #include "account/BiliAccount.h"
+#include "account/BiliLibrary.h"
 #include "VideoSurface.h"
 #include "danmaku/Danmaku.h"
 #include "render/RenderProfiles.h"
@@ -121,9 +122,10 @@ int main(int argc,char **argv) {
     Player session(safe);
     VideoSurface::session=&session;
     RenderProfiles profiles;
-    BiliAccount account;
+    QNetworkAccessManager loginNetwork;
+    BiliAccount account(loginNetwork, BiliAccount::Storage::Platform);
     OnlineResolver online;
-    account.attach(online.networkManager());
+    BiliLibrary library(account, *online.networkManager());
     QObject::connect(&profiles,&RenderProfiles::applyRequested,&session,&Player::setOptions);
     QObject::connect(&app,&QCoreApplication::aboutToQuit,&session,&Player::snapshotPosition);
     if(qEnvironmentVariableIsSet("MPVDESKTOP_PRESET"))profiles.select(qEnvironmentVariableIntValue("MPVDESKTOP_PRESET"));
@@ -138,6 +140,7 @@ int main(int argc,char **argv) {
     engine.rootContext()->setContextProperty("profiles",&profiles);
     engine.rootContext()->setContextProperty("online",&online);
     engine.rootContext()->setContextProperty("account",&account);
+    engine.rootContext()->setContextProperty("biliLibrary",&library);
     engine.load(QUrl("qrc:/Main.qml"));
     if(engine.rootObjects().isEmpty())return 1;
     auto window=qobject_cast<QQuickWindow*>(engine.rootObjects().first());

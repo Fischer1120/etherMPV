@@ -240,17 +240,34 @@ private:
 };
 }
 
-BiliAccount::BiliAccount(QObject *parent)
-    : QObject(parent), session_(storedCookie())
+BiliAccount::BiliAccount(QNetworkAccessManager &network, Storage storage, QObject *parent)
+    : QObject(parent), network_(network), storage_(storage)
 {
-    status_ = signedIn() ? QStringLiteral("已从钥匙串恢复会话") : QStringLiteral("使用哔哩哔哩 App 扫码登录");
+    if (storage == Storage::Platform)
+        session_ = storedCookie();
+    stored_ = signedIn();
+    status_ = stored_ ? QStringLiteral("已从钥匙串恢复会话") : QStringLiteral("使用哔哩哔哩 App 扫码登录");
     pollTimer_.setSingleShot(true);
     connect(&pollTimer_, &QTimer::timeout, this, &BiliAccount::poll);
+    expiryTimer_.setSingleShot(true);
+    connect(&expiryTimer_, &QTimer::timeout, this, &BiliAccount::watchExpiry);
+    watchExpiry();
 }
 
 bool BiliAccount::signedIn() const
 {
     return liveCookie(session_);
+}
+
+void BiliAccount::watchExpiry()
+{
+    if (session_.isSessionCookie())
+        return;
+    const auto remaining = QDateTime::currentDateTimeUtc().msecsTo(session_.expirationDate());
+    if (remaining <= 0)
+        expire();
+    else
+        expiryTimer_.start(int(qMin<qint64>(remaining, 24 * 60 * 60 * 1000)));
 }
 
 void BiliAccount::attach(QNetworkAccessManager *manager)
@@ -395,25 +412,51 @@ void BiliAccount::exchange(const QUrl &url, int redirects)
     });
 }
 
-void BiliAccount::verify(const QNetworkCookie &candidate)
+void BiliAccount::refreshProfile()
 {
-    qrImage_ = QUrl();
-    status_ = QStringLiteral("正在验证会话…");
-    emit changed();
-    get(QUrl(u"https://api.bilibili.com/x/web-interface/nav"_s), [this, candidate](QNetworkReply *reply) {
-        if (reply->error() == QNetworkReply::NoError && dataFrom(reply).value(u"isLogin"_s).toBool())
-            accept(candidate);
-        else
-            finish(QStringLiteral("登录会话验证失败，请重新扫码"));
-    }, candidate.value());
+    if (!busy_ && signedIn()) {
+        busy_ = true;
+        verify(session_);
+    }
 }
 
-void BiliAccount::accept(const QNetworkCookie &candidate)
+void BiliAccount::verify(const QNetworkCookie &candidate)
 {
-    session_ = candidate;
-    const bool stored = storeCookie(session_);
-    finish(stored ? QStringLiteral("已登录哔哩哔哩 · 会话保存在钥匙串")
-                  : QStringLiteral("已登录哔哩哔哩 · 仅在本次运行中有效"));
+    const bool refreshing = signedIn();
+    qrImage_ = QUrl();
+    status_ = refreshing ? QStringLiteral("正在刷新账号信息…") : QStringLiteral("正在验证会话…");
+    emit changed();
+    get(QUrl(u"https://api.bilibili.com/x/web-interface/nav"_s), [this, candidate, refreshing](QNetworkReply *reply) {
+        const auto result = QJsonDocument::fromJson(reply->readAll()).object();
+        const auto code = result.value(u"code"_s).toInt(-1);
+        const auto data = result.value(u"data"_s).toObject();
+        const auto id = data.value(u"mid"_s).toInteger();
+        const bool ok = reply->error() == QNetworkReply::NoError;
+        const auto loggedIn = data.value(u"isLogin"_s);
+        if (refreshing && ok && (code == -101 || (code == 0 && loggedIn.isBool() && !loggedIn.toBool()))) {
+            expire();
+            return;
+        }
+        if (!ok || code != 0 || !loggedIn.toBool() || id <= 0 || !liveCookie(candidate)) {
+            finish(refreshing ? QStringLiteral("账号信息暂时无法获取，请重试")
+                              : QStringLiteral("登录会话验证失败，请重新扫码"));
+            return;
+        }
+        const auto uid = QString::number(id);
+        const bool changedUser = !refreshing || uid != userId_;
+        if (!refreshing) {
+            session_ = candidate;
+            stored_ = storage_ == Storage::Platform && storeCookie(session_);
+            watchExpiry();
+        }
+        userId_ = uid;
+        displayName_ = data.value(u"uname"_s).toString().trimmed().left(80);
+        avatar_ = BiliUrl::image(data.value(u"face"_s).toString());
+        finish(stored_ ? QStringLiteral("已登录哔哩哔哩 · 会话保存在钥匙串")
+                       : QStringLiteral("已登录哔哩哔哩 · 仅在本次运行中有效"));
+        if (changedUser)
+            emit sessionChanged();
+    }, candidate.value());
 }
 
 void BiliAccount::clearPending()
@@ -438,14 +481,29 @@ void BiliAccount::finish(const QString &status)
 
 void BiliAccount::cancelLogin()
 {
-    if (busy_)
+    if (busy_ && !signedIn())
         finish(QStringLiteral("已取消扫码登录"));
 }
 
 void BiliAccount::logout()
 {
+    clearSession(QStringLiteral("已退出播放器内的哔哩哔哩会话"));
+}
+
+void BiliAccount::expire()
+{
+    clearSession(QStringLiteral("登录已过期，请重新扫码"));
+}
+
+void BiliAccount::clearSession(const QString &status)
+{
+    expiryTimer_.stop();
     session_ = QNetworkCookie();
-    const bool removed = forgetCookie();
-    finish(removed ? QStringLiteral("已退出播放器内的哔哩哔哩会话")
-                   : QStringLiteral("已退出，会话在钥匙串中无法删除"));
+    stored_ = false;
+    userId_.clear();
+    displayName_.clear();
+    avatar_ = QUrl();
+    const bool removed = storage_ == Storage::Memory || forgetCookie();
+    finish(removed ? status : QStringLiteral("已退出，会话在钥匙串中无法删除"));
+    emit sessionChanged();
 }

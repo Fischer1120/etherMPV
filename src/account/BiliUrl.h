@@ -11,6 +11,21 @@ inline bool isOrigin(const QUrl &url, QStringView host)
         && url.port(443) == 443 && url.userInfo().isEmpty();
 }
 
+// Only let the image loader see Bilibili's public image CDN, never an API URL.
+inline QUrl image(const QString &source)
+{
+    using namespace Qt::StringLiterals;
+    static const QRegularExpression cdn(u"\\Ai[0-9]+\\.hdslb\\.com\\z"_s);
+    QUrl url(source, QUrl::StrictMode);
+    if (!url.isValid() || source.size() > 1024 || !cdn.match(url.host()).hasMatch()
+        || (!url.scheme().isEmpty() && url.scheme() != u"http" && url.scheme() != u"https")
+        || !url.userInfo().isEmpty() || url.port() != -1 || !url.path().startsWith(u"/bfs/")
+        || url.path().contains(u".."))
+        return {};
+    url.setScheme(u"https"_s);
+    return url.adjusted(QUrl::RemoveQuery | QUrl::RemoveFragment);
+}
+
 inline bool validScanUrl(const QUrl &url, const QString &key)
 {
     using namespace Qt::StringLiterals;
