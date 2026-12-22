@@ -102,3 +102,9 @@ CTest 默认用模拟响应测试扫码、账号、推荐、稍后再看和收�
 项目采用 [GPLv3](LICENSE)。弹幕布局、去重和 XML 读取改编自 [KikoPlay](https://github.com/KikoPlayProject/KikoPlay)，具体改动见 [弹幕代码说明](src/danmaku/NOTICE)。渲染面板参考 [Tigerest-Theater](https://github.com/Tigerest/Tigerest-Theater)，内置着色器来源及许可见 [着色器说明](shaders/NOTICE)。二维码使用 [Nayuki 的 QR Code generator](src/account/qrcodegen.hpp)。交互与网页播放参考 [IINA](https://github.com/iina/iina) 和 [IINA+](https://github.com/xjbeta/iina-plus)。
 
 本版使用 igv 的 LGPLv3+ 版 SSimDownscaler。Windows 包内的 `third_party/DEPENDENCIES.json` 列出 DLL、版本和对应源码包，随包提供依赖许可材料。公开分发二进制包时请同时提供所捆绑依赖的对应源码和许可材料。
+
+### 准备 Windows 发布草稿
+
+1. 在目标分支运行 Desktop packages，勾选 Linux 和 macOS 测试。打包时根据实际部署的 DLL 查找许可。对于未随系统包安装的许可文本，构建脚本会下载并验证对应 MSYS2 源码包，再从中读取。
+2. 在同一分支和提交运行 Windows package test，填写上一步的运行编号。留空发布标签只测试安装和播放。填写与项目版本对应的正式标签（如 `v0.1.0`）还会核对依赖清单、验证源码包签名、打包源码并生成 SHA-256 清单。
+3. 在功能分支上运行只验证打包流程。在 `main` 上指定标签会创建未公开的 GitHub Release 草稿。发布前请核对附件、版本及发布说明。测试版标签（如 `v0.1.0-windows.1`）只生成测试包草稿。

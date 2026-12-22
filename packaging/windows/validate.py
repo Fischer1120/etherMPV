@@ -41,7 +41,8 @@ def verify(folder):
         mapped = [path.lower() for item in packages.values() for path in item['files']]
         if sorted(mapped) != sorted(key for key in files if key.endswith('.dll')):
             raise ValueError('The source inventory does not match the deployed DLLs')
-        for dep in ('mpv', 'qt6-base', 'ffmpeg'):
+        for name in packages:
+            dep = name.removeprefix('mingw-w64-ucrt-x86_64-').lower()
             if not any(key.startswith(f'third_party/{dep}/') and not key.endswith('/') for key in files):
                 raise ValueError(f'Missing license files for {dep}')
         print('Third-party packages:', len(packages))
