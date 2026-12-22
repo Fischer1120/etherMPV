@@ -7,6 +7,8 @@ QtObject {
     property real position: 20
     property real duration: 120
     property real speed: 1
+    property real frameRate: 60
+    onPositionChanged: timeChanged()
     property real volume: 65
     property var recent: []
     property var tracks: []

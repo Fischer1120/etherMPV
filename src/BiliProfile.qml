@@ -94,7 +94,7 @@ Item {
             LabelText {
                 visible: !page.profile.signedIn
                 text: qr.visible ? "请用哔哩哔哩 App 扫描左侧二维码并确认。"
-                                 : "登录后可查看个人推荐和收藏夹。"
+                                 : "登录后可查看个人推荐、稍后再看和收藏夹。"
             }
             LabelText {
                 objectName: "profileStatus"
@@ -119,6 +119,7 @@ Item {
                 RowLayout {
                     spacing: 10
                     ActionButton { text: "推荐视频"; selected: true; onClicked: page.browse("feed") }
+                    ActionButton { text: "稍后再看"; onClicked: page.browse("watchLater") }
                     ActionButton { text: "我的收藏"; onClicked: page.browse("favorites") }
                 }
                 RowLayout {

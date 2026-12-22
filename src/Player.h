@@ -1,4 +1,5 @@
 #pragma once
+#include "render/FramePacing.h"
 #include <QObject>
 #include <QTimer>
 #include <QSize>
@@ -14,6 +15,7 @@ class Player : public QObject {
     Q_PROPERTY(double position READ position NOTIFY timeChanged)
     Q_PROPERTY(double duration READ duration NOTIFY state)
     Q_PROPERTY(double speed READ speed NOTIFY state)
+    Q_PROPERTY(double frameRate READ frameRate NOTIFY state)
     Q_PROPERTY(double volume READ volume NOTIFY state)
     Q_PROPERTY(QString title READ title NOTIFY state)
     Q_PROPERTY(QString renderer READ renderer NOTIFY state)
@@ -30,11 +32,13 @@ public:
     mpv_handle *handle() const { return core; }
     bool ready() const { return initialized; }
     bool playing() const { return loaded && !paused; }
-    void setDisplayOn(bool value) { displayOn=value; }
+    void setDisplayOn(bool value) { displayOn=value; pacing.reset(); }
+    void setVideoVisible(bool value) { videoVisible=value; pacing.reset(); }
     double position() const { return pos; }
     double duration() const { return total; }
     double volume() const { return vol; }
     double speed() const { return rate; }
+    double frameRate() const { return telemetry.value("container-fps").toDouble(); }
     QString title() const { return label; }
     QString renderer() const { return backend; }
     QString pipeline() const { return chain; }
@@ -46,7 +50,7 @@ public:
     QStringList recent() const;
     void renderReady(QString name, bool supportsRtx, bool outputHdr);
     void setOutputSize(QSize size);
-    void setOptions(QVariantMap options);
+    void setOptions(QVariantMap options, bool adaptive);
     Q_INVOKABLE void open(QString url, QString audio = {}, QString referrer = {}, QString name = {});
     Q_INVOKABLE void toggle();
     Q_INVOKABLE void seek(double seconds);
@@ -68,6 +72,8 @@ private:
     void set(const QString &key,const QString &value);
     void updateRtx();
     void refresh();
+    void samplePacing();
+    void resetPacing();
     void updateTracks();
     QString get(const char *key) const;
     void command(QStringList args);
@@ -75,6 +81,7 @@ private:
     std::atomic_bool queued{false};
     bool initialized=false, loaded=false, paused=true, nvidia=false, hdr=false, safeMode;
     bool closing=false;
+    bool videoVisible=true;
 #ifdef Q_OS_WIN
     bool displayOn=false; // Wait for the initial Windows power notification.
 #else
@@ -89,6 +96,9 @@ private:
     QHash<QString,quint64> latest;
     QHash<QString,QString> telemetry;
     QVariantMap settings;
+    FramePacing pacing;
+    bool adaptive = false;
+    QSize reducedAt;
     QSize output;
     QTimer rtxDelay;
 };

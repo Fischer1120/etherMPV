@@ -120,7 +120,10 @@ ApplicationWindow {
             Qt.callLater(() => root.close())
         }
         function onMessage(text) { root.notify(text) }
-        function onTimeChanged(){if(!player.playing || Math.abs(root.clockTime-player.position)>.12)root.clockTime=player.position}
+        function onTimeChanged() {
+            if (!commentInterpolation.running || Math.abs(root.clockTime - player.position) > 0.12)
+                root.clockTime = player.position
+        }
         function onFinished() { if(root.current+1<root.queue.length)root.step(1);else { online.cancel(); dm.clear(); root.wake() } }
     }
     Connections {
@@ -130,9 +133,23 @@ ApplicationWindow {
         function onXmlReady(xml){if(!dm.loadXml(xml))root.notify(dm.errorString);else root.notify("已载入 "+dm.count+" 条弹幕")}
         function onLiveComment(text){if(prefs.showComments)dm.pushLive(text)}
     }
-    FrameAnimation {
-        running: player.playing && dm.visible && dm.count>0 && root.visible && root.visibility!==Window.Minimized
-        onTriggered: root.clockTime = Math.min(player.position+0.12,root.clockTime+frameTime*player.speed)
+    Timer {
+        id: commentInterpolation
+        objectName: "commentInterpolation"
+        // At 50/60 fps the media clock already drives smooth motion. A full
+        // FrameAnimation would keep compositing at the monitor's refresh rate.
+        interval: 16
+        repeat: true
+        running: player.playing && player.frameRate * player.speed < 50
+            && dm.visible && dm.hasScrolling && root.visible && root.visibility !== Window.Minimized
+        property real lastTick: 0
+        onRunningChanged: if (running) lastTick = Date.now()
+        onTriggered: {
+            const now = Date.now()
+            const delta = Math.max(0, Math.min(120, now - lastTick)) / 1000
+            lastTick = now
+            root.clockTime = Math.min(player.position + 0.12, root.clockTime + delta * player.speed)
+        }
     }
     Timer { id: hideTimer; interval: 3000; onTriggered: if (root.canHideControls) root.controls = false }
     Timer {id: noteTimer; interval: 3500}
@@ -213,6 +230,7 @@ ApplicationWindow {
             }
         }
         DanmakuLayer {
+            objectName: "danmakuLayer"
             id:dm;anchors.fill:parent; position:root.clockTime; playing:player.playing; speed:player.speed
             visible:prefs.showComments && root.activeMedia; opacity:prefs.alpha; fontSize:prefs.fontSize
             density:prefs.density; area:prefs.area; blocked:prefs.blocked; avoidSubtitles:prefs.protectSub
@@ -245,7 +263,7 @@ ApplicationWindow {
                     id:toolbar; anchors.centerIn:parent
                     ActionButton{symbol:"folder";hint:"打开文件";visible:root.activeMedia;onClicked:mediaDialog.open()}
                     ActionButton{symbol:"link";hint:"打开链接";visible:root.activeMedia;onClicked:root.openLink(false)}
-                    ActionButton{symbol:"discover";hint:"哔哩哔哩 · 推荐与收藏";visible:root.activeMedia || canvas.width < 410;onClicked:biliHub.present("feed")}
+                    ActionButton{symbol:"discover";hint:"哔哩哔哩 · 推荐、稍后再看与收藏";visible:root.activeMedia || canvas.width < 410;onClicked:biliHub.present("feed")}
                     ActionButton{symbol:"comments";hint:"弹幕设置";selected:root.panel==="comments";onClicked:root.showPanel("comments")}
                     ActionButton{symbol:"list";hint:"播放列表与音轨";selected:root.panel==="list";onClicked:root.showPanel("list")}
                     ActionButton{symbol:"sliders";hint:"渲染配置  F2";selected:root.panel==="render";onClicked:root.showPanel("render")}

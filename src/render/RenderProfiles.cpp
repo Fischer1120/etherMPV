@@ -231,7 +231,10 @@ void RenderProfiles::apply()
         }
     }
     active.insert(u"glsl-shaders"_s, paths);
-    emit applyRequested(active);
+    const auto &profile = entries_.at(selected_);
+    const bool adaptive = !comparing_ && profile.builtIn && profile.id == u"balanced"
+        && draft_.options == balanced && draft_.shaders.isEmpty();
+    emit applyRequested(active, adaptive);
 }
 
 void RenderProfiles::changed()

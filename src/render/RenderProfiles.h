@@ -58,7 +58,7 @@ signals:
     void stateChanged();
     void comparingChanged();
     void noticeChanged();
-    void applyRequested(QVariantMap options);
+    void applyRequested(QVariantMap options, bool adaptive);
 
 private:
     struct Shader {

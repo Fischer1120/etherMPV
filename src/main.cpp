@@ -123,7 +123,8 @@ int main(int argc,char **argv) {
     VideoSurface::session=&session;
     RenderProfiles profiles;
     QNetworkAccessManager loginNetwork;
-    BiliAccount account(loginNetwork, BiliAccount::Storage::Platform);
+    const bool benchmark = qEnvironmentVariableIsSet("MPVDESKTOP_BENCH");
+    BiliAccount account(loginNetwork, benchmark ? BiliAccount::Storage::Memory : BiliAccount::Storage::Platform);
     OnlineResolver online;
     BiliLibrary library(account, *online.networkManager());
     QObject::connect(&profiles,&RenderProfiles::applyRequested,&session,&Player::setOptions);
@@ -145,6 +146,9 @@ int main(int argc,char **argv) {
     if(engine.rootObjects().isEmpty())return 1;
     auto window=qobject_cast<QQuickWindow*>(engine.rootObjects().first());
     if(!window)return 1;
+    QObject::connect(window, &QWindow::visibilityChanged, &session, [&session](QWindow::Visibility visibility) {
+        session.setVideoVisible(visibility != QWindow::Hidden && visibility != QWindow::Minimized);
+    });
 #ifdef Q_OS_WIN
     DisplayMonitor monitor(window,session);
 #endif
@@ -187,9 +191,15 @@ int main(int argc,char **argv) {
         });
         capture->start(2500);
         QTimer::singleShot(30000,window,[]{QCoreApplication::exit(3);});
-    } else if(qEnvironmentVariableIsSet("MPVDESKTOP_BENCH")) {
+    } else if(benchmark) {
         const auto seconds=qBound(5,qEnvironmentVariableIntValue("MPVDESKTOP_BENCH"),7200);
-        QTimer::singleShot(seconds*1000,window,&QWindow::close);
+        if (qEnvironmentVariableIntValue("MPVDESKTOP_BENCH_FULLSCREEN"))
+            window->showFullScreen();
+        QTimer::singleShot(seconds*1000,window,[window] {
+            if (const auto *layer = window->findChild<QQuickItem *>("danmakuLayer"))
+                qInfo() << "comments" << layer->property("count").toInt() << "visible" << layer->isVisible();
+            window->close();
+        });
     }
     int ret=app.exec();
     app.session=nullptr;

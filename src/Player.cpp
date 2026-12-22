@@ -39,6 +39,12 @@ Player::Player(bool safe):safeMode(safe) {
     mpv_set_option_string(core,"idle","yes");
     mpv_set_option_string(core,"osd-level","0");
     mpv_set_option_string(core,"audio-display","no");
+    if (qEnvironmentVariableIsSet("MPVDESKTOP_BENCH")) {
+        mpv_set_option_string(core, "mute", "yes");
+        const int start = qEnvironmentVariableIntValue("MPVDESKTOP_BENCH_START");
+        if (start > 0)
+            mpv_set_option_string(core, "start", QByteArray::number(start));
+    }
     if(!safe && QFileInfo::exists(config+"/input.conf"))
         mpv_set_option_string(core,"input-conf",(config+"/input.conf").toUtf8());
     if(mpv_initialize(core)<0) qFatal("mpv_initialize failed");
@@ -61,7 +67,9 @@ Player::Player(bool safe):safeMode(safe) {
         if(!self->queued.exchange(true)) QMetaObject::invokeMethod(self,&Player::drain,Qt::QueuedConnection);
     },this);
     auto timer=new QTimer(this);
-    connect(timer,&QTimer::timeout,this,[this]{if(loaded) refresh();});
+    connect(timer,&QTimer::timeout,this,[this]{
+        if(loaded) { samplePacing(); refresh(); }
+    });
     timer->start(1000);
     rtxDelay.setSingleShot(true);
     connect(&rtxDelay,&QTimer::timeout,this,&Player::updateRtx);
@@ -93,6 +101,10 @@ void Player::checkWrite(quint64 id,int code){
     const auto key=writes.take(id);
     if(key.isEmpty() || latest.value(key)!=id)return;
     settings.remove(key);
+    if (key == "deband" || key == "deband-iterations") {
+        adaptive = false;
+        reducedAt = {};
+    }
     emit message(QString("未应用 %1 · %2").arg(key,QString::fromUtf8(mpv_error_string(code))));
     qWarning()<<"mpv rejected option"<<key<<code;
 }
@@ -103,6 +115,7 @@ QString Player::get(const char *key) const {
     return result;
 }
 void Player::renderReady(QString name,bool supportsRtx,bool outputHdr) {
+    resetPacing();
     initialized=!name.isEmpty();
     backend=name; nvidia=supportsRtx; hdr=outputHdr;
     if(!initialized) emit message("图形接口初始化失败，请检查 GPU 驱动");
@@ -114,15 +127,28 @@ void Player::renderReady(QString name,bool supportsRtx,bool outputHdr) {
     emit state();
 }
 void Player::setOutputSize(QSize s) {
+    if (s != output) {
+        pacing.reset();
+        // Opening a side panel only narrows the canvas. Keep the adjustment
+        // visible there, and retry full quality when the window shrinks.
+        if (!reducedAt.isEmpty() && !s.isEmpty()
+            && s.width() < 0.85 * reducedAt.width() && s.height() < 0.85 * reducedAt.height())
+            resetPacing();
+    }
     output=s;
     if(loaded)refresh();
     if(nvidia) rtxDelay.start(250);
 }
-void Player::setOptions(QVariantMap options) {
+void Player::setOptions(QVariantMap options, bool allowAdaptive) {
     if(safeMode) return;
+    adaptive = allowAdaptive;
+    pacing.reset();
+    reducedAt = {};
+    const auto previous = settings;
+    settings = options;
     for(auto it=options.cbegin();it!=options.cend();++it){
         const QString key=it.key();
-        if(key.startsWith("rtx-") || settings.value(key)==it.value()) continue;
+        if(key.startsWith("rtx-") || previous.value(key)==it.value()) continue;
         if(key=="glsl-shaders"){
             auto paths=it.value().toStringList();
             QList<QByteArray> list;
@@ -139,7 +165,6 @@ void Player::setOptions(QVariantMap options) {
             set(key,v.typeId()==QMetaType::Bool?(v.toBool()?"yes":"no"):v.toString());
         }
     }
-    settings=options;
     rtxDelay.start(120);
 }
 void Player::updateRtx() {
@@ -203,6 +228,7 @@ void Player::open(QString url,QString audio,QString referrer,QString name) {
         emit message("无法打开这个文件或链接");return;
     }
     snapshotPosition();
+    resetPacing();
     filename=local?QFileInfo(url).absoluteFilePath():QString();
     if(local && !qEnvironmentVariableIsSet("MPVDESKTOP_BENCH")){auto list=recent();list.removeAll(filename); list.prepend(filename); QSettings().setValue("recent",list.mid(0,12));}
     customTitle=name; label=local?QFileInfo(url).fileName():name.isEmpty()?source.host():name;
@@ -233,6 +259,45 @@ void Player::updateTracks(){
     }
     trackKeys<<"sid:no";trackNames<<"关闭字幕";emit state();
 }
+void Player::resetPacing() {
+    pacing.reset();
+    if (reducedAt.isEmpty()) return;
+    reducedAt = {};
+    settings["deband-iterations"] = 2;
+    set("deband-iterations", "2");
+    if (!settings.value("deband").toBool()) {
+        settings["deband"] = true;
+        set("deband", "yes");
+    }
+}
+
+void Player::samplePacing() {
+    if (!adaptive || !settings.value("deband").toBool()) return;
+    if (!playing() || closing || !displayOn || !videoVisible || output.isEmpty()
+        || !backend.startsWith("gpu") || frameRate() * rate < 50) {
+        pacing.reset();
+        return;
+    }
+    bool haveVideo = false, haveDecoder = false;
+    const int video = telemetry.value("frame-drop-count").toInt(&haveVideo);
+    const int decoder = telemetry.value("decoder-frame-drop-count").toInt(&haveDecoder);
+    if (pacing.sample(pos, rate, haveVideo ? video : -1, haveDecoder ? decoder : -1)) {
+        // Only the unmodified Balanced preset opts in. Keep the requested
+        // stream, frame rate, scaling and comments, and never save this override.
+        const bool first = reducedAt.isEmpty();
+        reducedAt = output;
+        if (first) {
+            settings["deband-iterations"] = 1;
+            set("deband-iterations", "1");
+        } else {
+            settings["deband"] = false;
+            set("deband", "no");
+        }
+        if (qEnvironmentVariableIsSet("MPVDESKTOP_BENCH"))
+            qInfo() << "pacing: deband passes" << (first ? 1 : 0) << "at" << pos;
+    }
+}
+
 void Player::refresh(){
 #ifdef Q_OS_WIN
     // Reset the idle display timer only during playback. No persistent power policy.
@@ -241,7 +306,8 @@ void Player::refresh(){
     auto hw=telemetry.value("hwdec-current");
     if(qEnvironmentVariableIsSet("MPVDESKTOP_BENCH") && !closing){
         if(displayOn && playing())
-            qInfo()<<"sample"<<pos<<backend<<hw<<"dropped"<<telemetry.value("frame-drop-count")<<"dec-drop"<<telemetry.value("decoder-frame-drop-count")<<"avsync"<<telemetry.value("avsync")<<"fps"<<telemetry.value("estimated-vf-fps");
+            qInfo()<<"sample"<<pos<<backend<<hw<<"dropped"<<telemetry.value("frame-drop-count")<<"dec-drop"<<telemetry.value("decoder-frame-drop-count")<<"avsync"<<telemetry.value("avsync")<<"fps"<<telemetry.value("estimated-vf-fps")
+                   <<"source"<<telemetry.value("video-params/w")<<telemetry.value("video-params/h")<<frameRate()<<"output"<<output;
         else qInfo()<<"progress"<<pos<<backend;
     }
     auto size=telemetry.value("video-params/w")+"×"+telemetry.value("video-params/h");
@@ -253,6 +319,9 @@ void Player::refresh(){
         .arg(settings.value("glsl-shaders").toStringList().size()).arg(alg,settings.value("deband").toBool()?" → 去色带":"")
         .arg(output.width()).arg(output.height());
     if(down)chain.replace("放大 ","缩小 ");
+    if (!reducedAt.isEmpty())
+        chain += settings.value("deband").toBool() ? QStringLiteral(" · 去色带暂时减至 1 次")
+                                                   : QStringLiteral(" · 暂时关闭去色带");
     status=QString("%1   ·   %2 fps   ·   丢帧 %3   ·   A/V %4 ms   ·   %5")
         .arg(size).arg(telemetry.value("container-fps").toDouble(),0,'f',2).arg(telemetry.value("frame-drop-count")).arg(qRound(telemetry.value("avsync").toDouble()*1000)).arg(hw);
     emit state();
@@ -275,6 +344,8 @@ void Player::drain(){
             }
             if(resumeOnline>0){seek(resumeOnline);resumeOnline=0;}
             updateTracks();refresh();rtxDelay.start(160);
+        } else if(e->event_id==MPV_EVENT_SEEK || e->event_id==MPV_EVENT_PLAYBACK_RESTART){
+            pacing.reset();
         } else if(e->event_id==MPV_EVENT_END_FILE){
             auto *end=static_cast<mpv_event_end_file*>(e->data);
             loaded=false;
@@ -301,12 +372,12 @@ void Player::drain(){
             }
             if(key=="track-list"){if(loaded)updateTracks();continue;}
             if(!p->data)continue;
-            if(p->format==MPV_FORMAT_FLAG)paused=*static_cast<int*>(p->data);
+            if(p->format==MPV_FORMAT_FLAG){paused=*static_cast<int*>(p->data);pacing.reset();}
             if(p->format==MPV_FORMAT_DOUBLE){
                 double v=*static_cast<double*>(p->data);
                 if(key=="time-pos"){pos=v;emit timeChanged();continue;}
                 if(key=="duration")total=v;
-                if(key=="speed")rate=v;
+                if(key=="speed" && rate!=v){rate=v;resetPacing();}
                 if(key=="volume")vol=v;
             }
             emit state();

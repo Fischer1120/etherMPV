@@ -1,6 +1,8 @@
 #pragma once
 
+#include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QUrl>
 #include <QVariantList>
 
@@ -21,6 +23,8 @@ class BiliLibrary final : public QObject
     Q_PROPERTY(bool hasNext READ hasNext NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
+    Q_PROPERTY(QStringList addingAids READ addingAids NOTIFY watchLaterChanged)
+    Q_PROPERTY(QStringList savedAids READ savedAids NOTIFY watchLaterChanged)
 
 public:
     BiliLibrary(BiliAccount &account, QNetworkAccessManager &network, QObject *parent = nullptr);
@@ -32,15 +36,21 @@ public:
     bool hasNext() const { return hasNext_; }
     bool busy() const { return pending_ != nullptr; }
     QString error() const { return error_; }
+    QStringList addingAids() const { return adding_.keys(); }
+    QStringList savedAids() const { return saved_.values(); }
 
     Q_INVOKABLE void loadRecommendations();
     Q_INVOKABLE void loadFolders();
+    Q_INVOKABLE void loadWatchLater();
+    Q_INVOKABLE void addToWatchLater(const QString &aid);
     Q_INVOKABLE void selectFolder(int index);
     Q_INVOKABLE void loadPage(int page);
     Q_INVOKABLE void clear();
 
 signals:
     void changed();
+    void watchLaterChanged();
+    void watchLaterResult(const QString &message, bool success);
 
 private:
     void cancel();
@@ -50,6 +60,9 @@ private:
     BiliAccount &account_;
     QNetworkAccessManager &network_;
     QNetworkReply *pending_ = nullptr;
+    QHash<QString, QNetworkReply *> adding_;
+    QSet<QString> saved_;
+    bool watchLater_ = false;
     QVariantList videos_;
     QStringList folders_;
     QStringList folderIds_;

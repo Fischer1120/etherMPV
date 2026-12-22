@@ -42,6 +42,7 @@ public:
 
     void expire();
     void attach(QNetworkAccessManager *manager);
+    QNetworkReply *addToWatchLater(const QString &aid);
 
 signals:
     void changed();
@@ -51,7 +52,7 @@ private:
     void get(const QUrl &url, std::function<void(QNetworkReply *)> done, const QByteArray &cookie = {});
     void poll();
     void exchange(const QUrl &url, int redirects);
-    void verify(const QNetworkCookie &candidate);
+    void verify(const QNetworkCookie &candidate, const QNetworkCookie &csrf);
     void watchExpiry();
     void clearSession(const QString &status);
     void finish(const QString &status);
@@ -64,6 +65,7 @@ private:
     QElapsedTimer deadline_;
     QNetworkReply *pending_ = nullptr;
     QNetworkCookie session_;
+    QNetworkCookie csrf_;
     QString qrKey_;
     QUrl qrImage_;
     QString status_;
