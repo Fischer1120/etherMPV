@@ -36,7 +36,17 @@ Windows 版在播放时持续请求保持亮屏，暂停后停止请求。收到
 
 ## 网页与直播
 
-可以直接粘贴哔哩哔哩视频、分 P、番剧、直播或斗鱼直播链接。可用清晰度取决于站点返回结果和账号权限。扫码登录为可选功能，macOS 使用钥匙串保存登录信息，其他平台只在当前会话保留。哔哩哔哩直播按间隔读取最近弹幕，消息密集时可能漏掉部分内容。斗鱼使用 WebSocket。
+可以直接粘贴哔哩哔哩视频、分 P、番剧、直播或斗鱼直播链接。可用清晰度取决于站点返回结果和账号权限。哔哩哔哩直播按间隔读取最近弹幕，消息密集时可能漏掉部分内容。斗鱼使用 WebSocket。
+
+### 哔哩哔哩
+
+点击首页的“哔哩哔哩”，或播放时右上角的小电视图标，即可进入。按 Esc 返回播放器。
+
+- **推荐视频**可以直接浏览，点“换一批”刷新。登录后会使用当前账号获取推荐。点击视频卡片即可加入播放列表并开始解析。
+- **账号管理**中点“生成二维码”，用哔哩哔哩 App 扫码并在手机上确认。登录后可查看头像、昵称和 UID，刷新资料或退出登录。离开扫码页会取消尚未完成的登录。
+- **我的收藏**展示当前账号创建的收藏夹，支持切换收藏夹和翻页。这里仅浏览可播放的视频，不会更改站内收藏。
+
+Windows 和 Linux 仅在本次运行中保留登录信息。macOS 优先使用钥匙串，保存失败时仅保留本次会话。退出登录会清除播放器内的账号和收藏数据，不影响浏览器或手机上的登录。
 
 Chrome 或 Edge 用户可在扩展管理页打开开发者模式，选择“加载已解压的扩展程序”，指定 `browser/chromium`。Firefox 用户可在 `about:debugging#/runtime/this-firefox` 临时加载 `browser/firefox/manifest.json`，重启后需要重新加载。使用压缩包时先解压。然后在支持的页面点击扩展按钮，或右键点击链接，选择“用 etherMPV 打开链接”。
 
@@ -75,6 +85,8 @@ ctest --test-dir build --output-on-failure
 ```
 
 Windows x64 和 Ubuntu 24.04 可在自己的仓库中手动运行 [Desktop packages](.github/workflows/desktop.yml)。默认构建 Windows，勾选附加平台可同时构建 Linux AppImage 并测试 macOS。Windows 工作流自动准备 UCRT64 工具链，使用 PowerShell 调用 Inno Setup 和执行软件渲染测试。Linux 使用 X11 和 OpenGL，构建时自动检测 Wayland 依赖。要测试安装版和便携版，在同一分支、同一提交下手动运行 [Windows package test](.github/workflows/windows-test.yml)，填入成功构建的运行编号，保留空白的发布标签。
+
+CTest 默认用模拟响应测试扫码、账号、推荐和收藏流程，无需登录。设置环境变量 `ETHERMPV_TEST_BILIBILI=1` 后再运行 `ctest --test-dir build -R desktop --output-on-failure`，可额外检查真实二维码生成和轮询、公开推荐、封面加载及视频解析。联网测试不读取本机保存的哔哩哔哩会话。
 
 ## 许可与来源
 

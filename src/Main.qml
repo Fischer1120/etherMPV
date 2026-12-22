@@ -25,7 +25,8 @@ ApplicationWindow {
     property bool pin: false
     property bool controls: true
     readonly property bool canHideControls: activeMedia && player.playing
-        && !progress.pressed && !volumeSlider.pressed && !speeds.visible && !pressTracker.active
+        && !progress.pressed && !volumeSlider.pressed && !speeds.visible && !pressTracker.active && !biliHub.visible
+    readonly property bool playbackKeys: !biliHub.visible && !linkPopup.visible && !blockFilter.activeFocus
     onCanHideControlsChanged: wake()
     property bool closeReady: false
     onClosing: event => { event.accepted = closeReady || player.prepareClose() }
@@ -136,15 +137,15 @@ ApplicationWindow {
     Timer { id: hideTimer; interval: 3000; onTriggered: if (root.canHideControls) root.controls = false }
     Timer {id: noteTimer; interval: 3500}
     Timer {interval: 15000;repeat:true;running:player.playing; onTriggered: player.snapshotPosition()}
-    Shortcut {sequences: [StandardKey.Open]; onActivated: mediaDialog.open()}
-    Shortcut {sequences: [StandardKey.Paste]; onActivated: {root.openLink(false);linkText.paste()}}
-    Shortcut {sequence: "F2"; onActivated: root.showPanel("render")}
-    Shortcut {sequence: "Space"; enabled: !linkPopup.opened && !blockFilter.activeFocus; onActivated: player.toggle()}
-    Shortcut {sequence: "Left"; enabled: !linkPopup.opened && !blockFilter.activeFocus; onActivated: player.seek(player.position-5)}
-    Shortcut {sequence: "Right"; enabled: !linkPopup.opened && !blockFilter.activeFocus; onActivated: player.seek(player.position+5)}
-    Shortcut {sequence: "F"; enabled: !linkPopup.opened && !blockFilter.activeFocus; onActivated: root.full()}
-    Shortcut {sequence: "D"; enabled: !linkPopup.opened && !blockFilter.activeFocus; onActivated: prefs.showComments=!prefs.showComments}
-    Shortcut {sequence: "Escape"; enabled: !speeds.visible; onActivated: { if(root.panel)root.panel="";else if(root.compact)root.mini();else root.showNormal()}}
+    Shortcut {sequences: [StandardKey.Open]; enabled: !biliHub.visible; onActivated: mediaDialog.open()}
+    Shortcut {sequences: [StandardKey.Paste]; enabled: !biliHub.visible; onActivated: {root.openLink(false);linkText.paste()}}
+    Shortcut {sequence: "F2"; enabled: !biliHub.visible; onActivated: root.showPanel("render")}
+    Shortcut {sequence: "Space"; enabled: root.playbackKeys; onActivated: player.toggle()}
+    Shortcut {sequence: "Left"; enabled: root.playbackKeys; onActivated: player.seek(player.position-5)}
+    Shortcut {sequence: "Right"; enabled: root.playbackKeys; onActivated: player.seek(player.position+5)}
+    Shortcut {sequence: "F"; enabled: root.playbackKeys; onActivated: root.full()}
+    Shortcut {sequence: "D"; enabled: root.playbackKeys; onActivated: prefs.showComments=!prefs.showComments}
+    Shortcut {sequence: "Escape"; enabled: !speeds.visible && !biliHub.visible && !linkPopup.visible; onActivated: { if(root.panel)root.panel="";else if(root.compact)root.mini();else root.showNormal()}}
     Dialogs.FileDialog {
         id: mediaDialog
         fileMode: Dialogs.FileDialog.OpenFiles
@@ -155,36 +156,6 @@ ApplicationWindow {
         id: extrasDialog
         nameFilters: ["弹幕与字幕 (*.xml *.srt *.ass *.ssa *.vtt)"]
         onAccepted: root.openSource(selectedFile)
-    }
-    component ActionButton: Button {
-        id: ab
-        property string symbol
-        property string hint: ""
-        property bool selected: false
-        property int iconSize: 19
-        implicitHeight: 34; implicitWidth: text?implicitContentWidth+28:34
-        padding: 6; hoverEnabled: true
-        Accessible.name: text || hint
-        ToolTip.visible: hovered && hint.length>0
-        ToolTip.text: hint; ToolTip.delay: 450
-        background: Rectangle {
-            radius: theme.radius
-            color: ab.down?"#485269":ab.selected?theme.selected:ab.hovered?"#26ffffff":ab.text?theme.hover:"transparent"
-        }
-        contentItem: Row {
-            spacing: 8
-            Image {
-                visible: ab.symbol!==""
-                width: visible?ab.iconSize:0; height: width
-                anchors.verticalCenter: parent.verticalCenter
-                source: ab.symbol?"icons/"+ab.symbol+".svg":""
-                sourceSize: Qt.size(width*2,height*2)
-            }
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                text: ab.text; visible: !!text; font.pixelSize: 13; color:"#f4f6fa"
-            }
-        }
     }
     component TextLabel: Text {
         color: theme.fg; font.pixelSize: 13; textFormat: Text.PlainText; elide: Text.ElideRight
@@ -217,6 +188,12 @@ ApplicationWindow {
                     Layout.alignment:Qt.AlignHCenter;Layout.topMargin:12;spacing:10
                     ActionButton {symbol:"folder";text:"打开文件";selected:true; onClicked:mediaDialog.open()}
                     ActionButton {symbol:"link";text:"打开链接"; onClicked:root.openLink(false)}
+                    ActionButton {
+                        objectName: "biliHome"
+                        symbol: "discover"; text: "哔哩哔哩"
+                        visible: canvas.width >= 410
+                        onClicked: biliHub.present("feed")
+                    }
                 }
                 ColumnLayout {
                     visible:player.recent.length>0 && canvas.height>510; Layout.fillWidth:true;Layout.topMargin:14;spacing:3
@@ -268,6 +245,7 @@ ApplicationWindow {
                     id:toolbar; anchors.centerIn:parent
                     ActionButton{symbol:"folder";hint:"打开文件";visible:root.activeMedia;onClicked:mediaDialog.open()}
                     ActionButton{symbol:"link";hint:"打开链接";visible:root.activeMedia;onClicked:root.openLink(false)}
+                    ActionButton{symbol:"discover";hint:"哔哩哔哩 · 推荐与收藏";visible:root.activeMedia || canvas.width < 410;onClicked:biliHub.present("feed")}
                     ActionButton{symbol:"comments";hint:"弹幕设置";selected:root.panel==="comments";onClicked:root.showPanel("comments")}
                     ActionButton{symbol:"list";hint:"播放列表与音轨";selected:root.panel==="list";onClicked:root.showPanel("list")}
                     ActionButton{symbol:"sliders";hint:"渲染配置  F2";selected:root.panel==="render";onClicked:root.showPanel("render")}
@@ -420,7 +398,10 @@ ApplicationWindow {
                                 onClicked:root.openSource(modelData)
                             }
                         }
-                        ActionButton{text:account.signedIn?"哔哩哔哩 · 已登录":"哔哩哔哩扫码登录";onClicked:login.open()}
+                        ActionButton {
+                            text: account.signedIn ? "哔哩哔哩 · 账号管理" : "哔哩哔哩扫码登录"
+                            onClicked: biliHub.present("account")
+                        }
                         TextLabel{text:"分集";visible:episode.visible}
                         ComboBox{id:episode;visible:count>1;Layout.fillWidth:true;model:online.episodeTitles;currentIndex:online.episodeIndex;onActivated:i=>online.selectEpisode(i)}
                         TextLabel{text:"清晰度";visible:quality.visible}
@@ -473,23 +454,16 @@ ApplicationWindow {
             }
         }
     }
-    Popup {
-        id:login; modal:true; focus:true; anchors.centerIn:parent; width:330;padding:22
-        onClosed:account.cancelLogin()
-        background:Rectangle{color:"#22242c";radius:16;border.color:"#444855"}
-        contentItem:ColumnLayout {
-            spacing:16
-            TextLabel{text:"哔哩哔哩";font.pixelSize:theme.heading;font.weight:Font.DemiBold}
-            Image {source:account.qrImage;visible:source.toString().length>0; Layout.preferredWidth:220;Layout.preferredHeight:220; Layout.alignment:Qt.AlignHCenter;smooth:false;cache:false}
-            TextLabel{text:account.status;Layout.fillWidth:true;wrapMode:Text.Wrap;elide:Text.ElideNone}
-            RowLayout{
-                ActionButton{text:"关闭";onClicked:login.close()}
-                Item{Layout.fillWidth:true}
-                ActionButton{text:account.signedIn?"退出登录":account.busy?"取消扫码":"生成二维码";selected:true
-                    onClicked:{if(account.signedIn)account.logout();else if(account.busy)account.cancelLogin();else account.startLogin()}
-                }
-            }
+    BiliHub {
+        id: biliHub
+        objectName: "biliHub"
+        profile: account
+        library: biliLibrary
+        onPlayRequested: url => {
+            root.panel = ""
+            root.openSource(url)
         }
+        onClosed: root.wake()
     }
     DropArea {
         anchors.fill:parent
