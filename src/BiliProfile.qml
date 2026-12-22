@@ -94,7 +94,7 @@ Item {
             LabelText {
                 visible: !page.profile.signedIn
                 text: qr.visible ? "请用哔哩哔哩 App 扫描左侧二维码并确认。"
-                                 : "登录后可查看个人推荐、稍后再看和收藏夹。"
+                                 : "登录后可查看个人推荐、稍后再看和收藏夹。下次打开会自动登录，共用电脑请在使用后退出账号。"
             }
             LabelText {
                 objectName: "profileStatus"

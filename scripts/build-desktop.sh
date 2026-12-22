@@ -69,6 +69,7 @@ EOF
     done
     cp src/danmaku/NOTICE "$dest/KikoPlay.txt"
     sed -n '1,/^ \*\//p' src/account/qrcodegen.hpp > "$dest/QR.txt"
+    python3 packaging/windows/notices.py "$(cygpath -m /)"
     archiver=$(command -v 7z || command -v 7zz || command -v 7za)
     (cd "$dest"; "$archiver" a -mx=3 -tzip ../etherMPV-Windows-x64-Portable.zip .)
 else

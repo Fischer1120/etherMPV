@@ -1,5 +1,6 @@
 """Check the actual Windows artifacts and write the release checksums."""
 import hashlib
+import json
 import struct
 import sys
 import zipfile
@@ -31,10 +32,19 @@ def verify(folder):
             'qml/qtquick/controls/qtquickcontrols2plugin.dll', 'qml/qtquick/controls/qmldir',
             'shaders/ravu_zoom_ar_r3.glsl', 'shaders/ssimdownscaler.glsl',
             'license', 'kikoplay.txt', 'qr.txt',
+            'third_party/dependencies.json', 'third_party/lgpl-3.0.txt',
         ]
         for name in required:
             if name not in files:
                 raise ValueError(f'Missing: {name}')
+        packages = json.loads(z.read(files['third_party/dependencies.json']))
+        mapped = [path.lower() for item in packages.values() for path in item['files']]
+        if sorted(mapped) != sorted(key for key in files if key.endswith('.dll')):
+            raise ValueError('The source inventory does not match the deployed DLLs')
+        for dep in ('mpv', 'qt6-base', 'ffmpeg'):
+            if not any(key.startswith(f'third_party/{dep}/') and not key.endswith('/') for key in files):
+                raise ValueError(f'Missing license files for {dep}')
+        print('Third-party packages:', len(packages))
         for prefix in ('libmpv-', 'libplacebo-', 'avcodec-', 'avformat-'):
             matches = [n for n in files if n.startswith(prefix) and n.endswith('.dll')]
             if not matches:

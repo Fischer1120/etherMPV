@@ -13,7 +13,7 @@ class TestReply final : public QNetworkReply
 {
 public:
     TestReply(const QNetworkRequest &request, QByteArray body, QObject *parent,
-              QNetworkAccessManager::Operation operation, const QByteArray &csrf)
+              QNetworkAccessManager::Operation operation, const QByteArray &csrf, const QByteArray &expires)
         : QNetworkReply(parent), body_(std::move(body))
     {
         setUrl(request.url());
@@ -22,9 +22,9 @@ public:
         setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 200);
         if (url().path().endsWith("/poll")) {
             QHttpHeaders headers;
-            headers.append("Set-Cookie", "SESSDATA=test-session-only-12345; Path=/; Domain=.bilibili.com; Secure; HttpOnly");
+            headers.append("Set-Cookie", "SESSDATA=test-session-only-12345; Path=/; Domain=.bilibili.com; Secure; HttpOnly" + expires);
             if (!csrf.isEmpty())
-                headers.append("Set-Cookie", "bili_jct=" + csrf + "; Path=/; Domain=.bilibili.com; Secure");
+                headers.append("Set-Cookie", "bili_jct=" + csrf + "; Path=/; Domain=.bilibili.com; Secure" + expires);
             setHeaders(headers);
         }
         open(QIODevice::ReadOnly);
@@ -71,6 +71,7 @@ public:
     QList<QNetworkRequest> requests;
     QByteArray nextResponse;
     QByteArray csrf = "0123456789abcdef0123456789abcdef";
+    QByteArray expires;
     QList<QByteArray> posts;
 
 protected:
@@ -80,7 +81,7 @@ protected:
         if (operation == PostOperation && body)
             posts.append(body->readAll());
         return new TestReply(req, nextResponse.isEmpty() ? response(req.url()) : std::exchange(nextResponse, {}),
-                             this, operation, csrf);
+                             this, operation, csrf, expires);
     }
 
 private:
