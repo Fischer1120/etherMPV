@@ -3,6 +3,7 @@
 #include "account/BiliUrl.h"
 #include "danmaku/Danmaku.h"
 #include "online/OnlineResolver.h"
+#include "render/FramePacing.h"
 #include "render/RenderProfiles.h"
 #include "BiliTestNetwork.h"
 
@@ -31,6 +32,49 @@ private slots:
         QQuickStyle::setStyle("Basic");
         registerDanmakuTypes();
         qmlRegisterType<QQuickItem>("Desktop", 1, 0, "VideoSurface");
+    }
+
+    void framePacing()
+    {
+        FramePacing monitor;
+        QVERIFY(!monitor.sample(780, 1, 12, 0)); // seek/startup baseline
+        QVERIFY(!monitor.sample(781, 1, 14, 0));
+        QVERIFY(!monitor.sample(782, 1, 14, 0)); // isolated drops
+        QVERIFY(!monitor.sample(783, 1, 15, 0));
+        QVERIFY(!monitor.sample(784, 1, 16, 1)); // decoder, not just renderer
+        QVERIFY(!monitor.sample(785, 1, 18, 1));
+        QVERIFY(!monitor.sample(785, 1, 20, 1)); // stall
+        QVERIFY(!monitor.sample(786, 1, 25, 1));
+        QVERIFY(!monitor.sample(801, 1, 26, 1)); // discontinuity
+        QVERIFY(!monitor.sample(802, 1, 27, 1));
+        QVERIFY(!monitor.sample(803, 1, -1, 1)); // missing telemetry
+        QVERIFY(!monitor.sample(804, 1, 28, 1));
+        QVERIFY(!monitor.sample(805, 1, 30, 1));
+        QVERIFY(monitor.sample(806, 1, 31, 1));
+        QVERIFY(!monitor.sample(807, 1, 33, 1)); // pipeline transition
+        QVERIFY(!monitor.sample(808, 1, 34, 1));
+        monitor.reset();
+        QVERIFY(!monitor.sample(809, 2, 35, 1));
+        QVERIFY(!monitor.sample(811, 2, 36, 1));
+        QVERIFY(monitor.sample(813, 2, 39, 1));
+    }
+
+    void adaptiveProfile()
+    {
+        RenderProfiles profiles;
+        QSignalSpy applied(&profiles, &RenderProfiles::applyRequested);
+        profiles.resetDefaults();
+        QVERIFY(applied.constLast().at(1).toBool());
+        profiles.setComparing(true);
+        QVERIFY(!applied.constLast().at(1).toBool());
+        profiles.setComparing(false);
+        QVERIFY(applied.constLast().at(1).toBool());
+        profiles.setOption("deband-iterations", 1);
+        QVERIFY(!applied.constLast().at(1).toBool());
+        profiles.resetOption("deband-iterations");
+        QVERIFY(applied.constLast().at(1).toBool());
+        profiles.setOption("contrast", 1);
+        QVERIFY(!applied.constLast().at(1).toBool());
     }
 
     void scanUrl()
@@ -144,11 +188,160 @@ private slots:
         QVERIFY(jar->cookiesForUrl(QUrl("https://api.bilibili.com/")).isEmpty());
     }
 
+    void watchLater()
+    {
+        BiliTestNetwork network;
+        BiliAccount account(network, BiliAccount::Storage::Memory);
+        BiliLibrary library(account, network);
+        QSignalSpy result(&library, &BiliLibrary::watchLaterResult);
+        const QString aid = QStringLiteral("123456789012345");
+        library.loadWatchLater();
+        library.addToWatchLater(aid);
+        QVERIFY(network.requests.isEmpty());
+        account.startLogin();
+        QTRY_VERIFY(account.signedIn());
+        library.loadRecommendations();
+        QTRY_VERIFY(!library.busy());
+        QCOMPARE(library.videos().first().toMap()["aid"].toString(), aid);
+        QVERIFY(!account.addToWatchLater("1&csrf=not-a-token"));
+        QVERIFY(!account.addToWatchLater("0"));
+        QVERIFY(!account.addToWatchLater("9999999999999999999"));
+        library.addToWatchLater("1&csrf=not-a-token");
+        library.addToWatchLater("42");
+        QVERIFY(network.posts.isEmpty());
+        library.addToWatchLater(aid);
+        library.addToWatchLater(aid);
+        QCOMPARE(network.posts.size(), 1);
+        QCOMPARE(network.posts.constFirst(), "aid=123456789012345&csrf=" + network.csrf);
+        const auto post = network.requests.constLast();
+        QCOMPARE(post.url(), QUrl("https://api.bilibili.com/x/v2/history/toview/add"));
+        QCOMPARE(post.attribute(QNetworkRequest::RedirectPolicyAttribute).toInt(), QNetworkRequest::ManualRedirectPolicy);
+        QVERIFY(post.rawHeader("Cookie").contains("bili_jct=" + network.csrf));
+        QVERIFY(post.rawHeader("Cookie").startsWith("SESSDATA="));
+        QCOMPARE(post.attribute(QNetworkRequest::CookieLoadControlAttribute).toInt(), QNetworkRequest::Manual);
+        QCOMPARE(post.attribute(QNetworkRequest::CookieSaveControlAttribute).toInt(), QNetworkRequest::Manual);
+        auto *jar = network.cookieJar();
+        jar->setCookiesFromUrl({QNetworkCookie("bili_jct", network.csrf)}, post.url());
+        QCOMPARE(jar->cookiesForUrl(post.url()).size(), 1);
+        QCOMPARE(jar->cookiesForUrl(post.url()).first().name(), "SESSDATA");
+        QVERIFY(library.addingAids().contains(aid));
+        QVERIFY(!library.busy());
+        QTRY_COMPARE(result.size(), 1);
+        QVERIFY(result.constLast().at(1).toBool());
+        QVERIFY(library.addingAids().isEmpty());
+        QVERIFY(library.savedAids().contains(aid));
+        library.addToWatchLater(aid);
+        QCOMPARE(network.posts.size(), 1);
+        network.nextResponse = R"({"code":-111})";
+        library.addToWatchLater("3");
+        QTRY_COMPARE(result.size(), 2);
+        QVERIFY(!result.constLast().at(1).toBool());
+        QVERIFY(!library.savedAids().contains("3"));
+        QVERIFY(account.signedIn());
+        library.addToWatchLater("3");
+        library.loadWatchLater();
+        QTRY_VERIFY(!library.busy() && library.page() == 1 && library.addingAids().isEmpty());
+        QVERIFY(library.savedAids().contains("3"));
+        const auto list = network.requests.constLast();
+        QCOMPARE(list.url().path(), "/x/v2/medialist/toview/web");
+        QCOMPARE(QUrlQuery(list.url()).queryItemValue("use_pn"), "true");
+        QVERIFY(!list.rawHeader("Cookie").contains("bili_jct"));
+        QVERIFY(!list.url().toEncoded().contains(network.csrf));
+        QCOMPARE(library.videos().size(), 2);
+        const auto first = library.videos().first().toMap();
+        QCOMPARE(first["url"].toString(), "https://www.bilibili.com/video/BV1234567890");
+        QCOMPARE(first["duration"].toInt(), 99);
+        QVERIFY(first["cover"].toUrl().isEmpty());
+        QCOMPARE(library.videos().last().toMap()["url"].toString(), "https://www.bilibili.com/bangumi/play/ep42");
+        QVERIFY(library.hasNext());
+        library.loadPage(2);
+        QTRY_COMPARE(library.page(), 2);
+        QVERIFY(!library.hasNext());
+        QCOMPARE(library.videos().first().toMap()["url"].toString(), "https://www.bilibili.com/video/av99");
+        library.loadPage(1);
+        library.loadRecommendations();
+        QTRY_VERIFY(!library.busy());
+        QCOMPARE(library.page(), 0);
+        network.nextResponse = R"({"code":0,"data":{"list":"invalid"}})";
+        library.loadWatchLater();
+        QTRY_VERIFY(!library.busy());
+        QVERIFY(!library.error().isEmpty() && library.savedAids().contains(aid));
+        network.nextResponse = R"({"code":0,"data":{"list":null,"count":0}})";
+        library.loadWatchLater();
+        QTRY_VERIFY(!library.busy());
+        QVERIFY(library.videos().isEmpty() && !library.hasNext() && library.error().isEmpty());
+        QVERIFY(library.savedAids().isEmpty());
+        network.nextResponse = R"({"code":-101})";
+        library.loadWatchLater();
+        QTRY_VERIFY(!account.signedIn());
+        QVERIFY(library.savedAids().isEmpty() && library.videos().isEmpty());
+        QVERIFY(!account.addToWatchLater(aid));
+    }
+
+    void watchLaterErrors()
+    {
+        BiliTestNetwork network;
+        BiliAccount account(network, BiliAccount::Storage::Memory);
+        BiliLibrary library(account, network);
+        QSignalSpy result(&library, &BiliLibrary::watchLaterResult);
+        account.startLogin();
+        QTRY_VERIFY(account.signedIn());
+        library.loadRecommendations();
+        QTRY_VERIFY(!library.busy());
+        const auto original = library.videos();
+        for (const auto &bad : {QByteArray("not json"), QByteArray(70 * 1024, 'x'),
+                                QByteArray(R"({"code":-352})")}) {
+            result.clear();
+            network.nextResponse = bad;
+            library.addToWatchLater("3");
+            QTRY_COMPARE(result.size(), 1);
+            QVERIFY(!result.first().at(1).toBool());
+            QVERIFY(library.addingAids().isEmpty() && library.savedAids().isEmpty());
+            QCOMPARE(library.videos(), original);
+            QVERIFY(account.signedIn());
+        }
+        network.nextResponse = R"({"code":-101})";
+        library.addToWatchLater("3");
+        QTRY_VERIFY(!account.signedIn());
+        QCOMPARE(result.size(), 2);
+        QVERIFY(!result.last().at(1).toBool());
+        QVERIFY(library.videos().isEmpty() && library.addingAids().isEmpty());
+    }
+
+    void watchLaterSessionBoundary()
+    {
+        BiliTestNetwork network;
+        BiliAccount account(network, BiliAccount::Storage::Memory);
+        BiliLibrary library(account, network);
+        QSignalSpy results(&library, &BiliLibrary::watchLaterResult);
+        account.startLogin();
+        QTRY_VERIFY(account.signedIn());
+        library.loadRecommendations();
+        QTRY_VERIFY(!library.busy());
+        library.addToWatchLater("3");
+        account.logout();
+        QCoreApplication::processEvents();
+        QVERIFY(library.savedAids().isEmpty() && library.addingAids().isEmpty());
+        QVERIFY(library.videos().isEmpty() && results.isEmpty());
+        network.csrf.clear();
+        account.startLogin();
+        QTRY_VERIFY(account.signedIn());
+        library.loadRecommendations();
+        QTRY_VERIFY(!library.busy());
+        library.addToWatchLater("3");
+        QCOMPARE(network.posts.size(), 1);
+        QCOMPARE(results.size(), 1);
+        QVERIFY(!results.first().at(1).toBool());
+        QVERIFY(library.addingAids().isEmpty());
+    }
+
     void window_data()
     {
         QTest::addColumn<QString>("scenario");
         QTest::newRow("controls") << "controls";
+        QTest::newRow("commentClock") << "commentClock";
         QTest::newRow("hub") << "hub";
+        QTest::newRow("watchLater") << "watchLater";
         if (qEnvironmentVariableIsSet("ETHERMPV_TEST_BILIBILI"))
             QTest::newRow("feed") << "feed";
     }
@@ -187,6 +380,45 @@ private slots:
         const auto center = [](QQuickItem *item) {
             return item->mapToScene(item->boundingRect().center()).toPoint();
         };
+        if (scenario == "commentClock") {
+            auto *model = window->findChild<DanmakuModel *>();
+            auto *animation = window->findChild<QObject *>("commentInterpolation");
+            auto *layer = window->findChild<QQuickItem *>("danmakuLayer");
+            QVERIFY(model && animation && layer);
+            const auto running = [animation] { return animation->property("running").toBool(); };
+            QVERIFY(model->loadXml(uR"(<i><d p="780,1,25,16777215">Scroll</d>
+                <d p="800,5,25,16777215">Top</d><d p="810,6,25,16777215">Reverse</d></i>)"_s));
+            player->setProperty("playing", true);
+            player->setProperty("position", 781.0);
+            QTRY_VERIFY(layer->property("hasScrolling").toBool());
+            QVERIFY(!running());
+            player->setProperty("position", 781.016);
+            QCOMPARE(window->property("clockTime").toDouble(), 781.016);
+            player->setProperty("frameRate", 30.0);
+            QTRY_VERIFY(running());
+            QTRY_VERIFY(window->property("clockTime").toDouble() > 781.016);
+            QVERIFY(window->property("clockTime").toDouble() <= 781.016 + 0.12);
+            player->setProperty("playing", false);
+            QVERIFY(!running());
+            player->setProperty("playing", true);
+            QTRY_VERIFY(running());
+            player->setProperty("speed", 2.0);
+            QVERIFY(!running());
+            player->setProperty("speed", 1.0);
+            player->setProperty("position", 801.0);
+            QCOMPARE(model->rowCount(), 1);
+            QVERIFY(!running()); // fixed comment
+            player->setProperty("position", 809.0);
+            QCOMPARE(model->rowCount(), 0);
+            QVERIFY(!running());
+            player->setProperty("position", 810.0);
+            QTRY_VERIFY(running());
+            player->setProperty("position", 781.0);
+            QTRY_VERIFY(running());
+            model->clear();
+            QTRY_VERIFY(!running());
+            return;
+        }
         if (scenario != "controls") {
             auto *hub = window->findChild<QObject *>("biliHub");
             QVERIFY(hub);
@@ -248,6 +480,48 @@ private slots:
             }
             window->resize(680, 440);
             QTest::qWait(100);
+            if (scenario == "watchLater") {
+                auto clickLater = [&] {
+                    auto *card = grid->property("currentItem").value<QQuickItem *>();
+                    QVERIFY(card);
+                    auto *add = card->findChild<QQuickItem *>("addWatchLater");
+                    QVERIFY(add && add->isVisible() && add->width() > 0);
+                    QTest::mouseClick(window.get(), Qt::LeftButton, {}, center(add));
+                };
+                clickLater();
+                QTRY_COMPARE(hub->property("page").toString(), "account");
+                QVERIFY(mock.posts.isEmpty());
+                click("watchLaterTab");
+                click("libraryAction");
+                click("scanButton");
+                QTRY_VERIFY(account.signedIn());
+                click("feedTab");
+                QTRY_VERIFY(!library.busy() && grid->property("currentItem").value<QQuickItem *>());
+                QTest::qWait(100);
+                clickLater();
+                QTRY_COMPARE(library.savedAids().size(), 1);
+                clickLater();
+                QCOMPARE(mock.posts.size(), 1);
+                QVERIFY(hub->property("opened").toBool());
+                QVERIFY(window->property("currentSource").toString().isEmpty());
+                capture("added");
+                click("watchLaterTab");
+                QTRY_COMPARE(library.page(), 1);
+                capture("watch-later");
+                click("nextPage");
+                QTRY_COMPARE(library.page(), 2);
+                click("previousPage");
+                QTRY_COMPARE(library.page(), 1);
+                click("reloadLibrary");
+                QTRY_VERIFY(!library.busy() && grid->property("currentItem").value<QQuickItem *>());
+                QTest::qWait(100);
+                auto *card = grid->property("currentItem").value<QQuickItem *>();
+                QVERIFY(!card->findChild<QQuickItem *>("addWatchLater")->isVisible());
+                QTest::mouseClick(window.get(), Qt::LeftButton, {}, center(card));
+                QTRY_VERIFY(!hub->property("visible").toBool());
+                QCOMPARE(window->property("currentSource").toString(), "https://www.bilibili.com/video/BV1234567890");
+                return;
+            }
             click("favoritesTab");
             click("libraryAction");
             QTRY_COMPARE(hub->property("page").toString(), "account");

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHttpHeaders>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QTimer>
@@ -11,20 +12,28 @@
 class TestReply final : public QNetworkReply
 {
 public:
-    TestReply(const QNetworkRequest &request, QByteArray body, QObject *parent)
+    TestReply(const QNetworkRequest &request, QByteArray body, QObject *parent,
+              QNetworkAccessManager::Operation operation, const QByteArray &csrf)
         : QNetworkReply(parent), body_(std::move(body))
     {
         setUrl(request.url());
         setRequest(request);
-        setOperation(QNetworkAccessManager::GetOperation);
+        setOperation(operation);
         setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 200);
-        if (url().path().endsWith("/poll"))
-            setRawHeader("Set-Cookie", "SESSDATA=test-session-only-12345; Path=/; Domain=.bilibili.com; Secure; HttpOnly");
+        if (url().path().endsWith("/poll")) {
+            QHttpHeaders headers;
+            headers.append("Set-Cookie", "SESSDATA=test-session-only-12345; Path=/; Domain=.bilibili.com; Secure; HttpOnly");
+            if (!csrf.isEmpty())
+                headers.append("Set-Cookie", "bili_jct=" + csrf + "; Path=/; Domain=.bilibili.com; Secure");
+            setHeaders(headers);
+        }
         open(QIODevice::ReadOnly);
         QTimer::singleShot(0, this, [this] {
             if (isFinished())
                 return;
             emit readyRead();
+            if (isFinished())
+                return;
             setFinished(true);
             emit finished();
         });
@@ -61,12 +70,17 @@ class BiliTestNetwork final : public QNetworkAccessManager
 public:
     QList<QNetworkRequest> requests;
     QByteArray nextResponse;
+    QByteArray csrf = "0123456789abcdef0123456789abcdef";
+    QList<QByteArray> posts;
 
 protected:
-    QNetworkReply *createRequest(Operation, const QNetworkRequest &req, QIODevice *) override
+    QNetworkReply *createRequest(Operation operation, const QNetworkRequest &req, QIODevice *body) override
     {
         requests.append(req);
-        return new TestReply(req, nextResponse.isEmpty() ? response(req.url()) : std::exchange(nextResponse, {}), this);
+        if (operation == PostOperation && body)
+            posts.append(body->readAll());
+        return new TestReply(req, nextResponse.isEmpty() ? response(req.url()) : std::exchange(nextResponse, {}),
+                             this, operation, csrf);
     }
 
 private:
@@ -81,13 +95,26 @@ private:
             return R"({"code":0,"data":{"isLogin":true,"mid":12345678901,"uname":"测试账号"}})";
         if (path.endsWith("/rcmd"))
             return R"({"code":0,"data":{"item":[
-                {"goto":"av","bvid":"BV1234567890","title":"测试视频","owner":{"name":"作者"},"duration":99,"uri":"file:///test","pic":"file:///test"},
+                {"goto":"av","bvid":"BV1234567890","id":123456789012345,"title":"测试视频","owner":{"name":"作者"},"duration":99,"uri":"file:///test","pic":"file:///test"},
                 {"goto":"av","bvid":"BV1234567890","title":"duplicate"},
                 {"goto":"av","bvid":"BV1?redirect","title":"invalid"},
                 {"goto":"ad","id":1,"title":"ad"},
                 {"goto":"live","id":2,"title":"live"},
                 {"goto":"av","id":3,"title":"AV ID"}
             ]}})";
+        if (path.endsWith("/history/toview/add"))
+            return R"({"code":0,"message":"0","data":null})";
+        if (path.endsWith("/medialist/toview/web")) {
+            if (QUrlQuery(url).queryItemValue("pn") == "2")
+                return R"({"code":0,"data":{"list":[{"arc_info":{"aid":99,"title":"第二页视频","state":0}}],"has_more":false}})";
+            return R"({"code":0,"data":{"count":21,"has_more":true,"list":[
+                {"bvid":"BV1234567890","arc_info":{"aid":123456789012345,"title":"稍后再看的视频","owner":{"name":"作者"},"pages":[{"duration":80},{"duration":19}],"pic":"file:///test","state":0}},
+                {"bvid":"BV1234567890","arc_info":{"aid":123456789012345,"title":"重复视频"}},
+                {"bvid":"BV0987654321","arc_info":{"title":"已失效","state":-1}},
+                {"bvid":"file:///test","arc_info":{"aid":8,"title":"错误的链接"}},
+                {"is_pgc":true,"bangumi_info":{"ep_id":42},"arc_info":{"title":"剧集","state":0}}
+            ]}})";
+        }
         if (path.endsWith("/list-all"))
             return R"({"code":0,"data":{"list":[
                 {"id":98765432109,"title":"默认收藏夹","media_count":21},

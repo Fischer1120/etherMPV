@@ -24,6 +24,7 @@ constexpr auto passport = u"passport.bilibili.com";
 constexpr auto gamePassport = u"passport.biligame.com";
 constexpr auto api = u"api.bilibili.com";
 constexpr auto cookieName = "SESSDATA";
+constexpr auto csrfName = "bili_jct";
 constexpr int maxReplyBytes = 128 * 1024;
 constexpr int qrLifetimeMs = 180000;
 
@@ -55,23 +56,39 @@ bool liveCookie(const QNetworkCookie &cookie)
         && (cookie.isSessionCookie() || cookie.expirationDate() > QDateTime::currentDateTimeUtc());
 }
 
-QNetworkCookie credentialFrom(const QNetworkReply *reply)
+bool liveCsrf(const QNetworkCookie &cookie)
 {
+    static const QRegularExpression token(u"\\A[0-9a-fA-F]{32}\\z"_s);
+    return cookie.name() == csrfName && token.match(QString::fromLatin1(cookie.value())).hasMatch()
+        && (cookie.isSessionCookie() || cookie.expirationDate() > QDateTime::currentDateTimeUtc());
+}
+
+struct Credentials {
+    QNetworkCookie session;
+    QNetworkCookie csrf;
+};
+
+Credentials credentialsFrom(const QNetworkReply *reply)
+{
+    Credentials result;
     const auto origin = reply->url();
     if (!isOrigin(origin, passport) && !isOrigin(origin, gamePassport))
-        return QNetworkCookie();
+        return result;
+    const auto parent = isOrigin(origin, passport) ? u"bilibili.com"_s : u"biligame.com"_s;
     for (const auto &[name, value] : reply->rawHeaderPairs()) {
         if (name.compare("Set-Cookie", Qt::CaseInsensitive) != 0)
             continue;
         for (const auto &cookie : QNetworkCookie::parseCookies(value)) {
             const auto domain = cookie.domain();
-            const auto parent = isOrigin(origin, passport) ? u"bilibili.com"_s : u"biligame.com"_s;
-            if (liveCookie(cookie) && (domain.isEmpty() || domain == origin.host()
-                || domain == parent || domain == u"."_s + parent))
-                return cookie;
+            if (!domain.isEmpty() && domain != origin.host() && domain != parent && domain != u"."_s + parent)
+                continue;
+            if (liveCookie(cookie))
+                result.session = cookie;
+            else if (liveCsrf(cookie))
+                result.csrf = cookie;
         }
     }
-    return QNetworkCookie();
+    return result;
 }
 
 QJsonObject dataFrom(QNetworkReply *reply)
@@ -124,7 +141,7 @@ CFMutableDictionaryRef keychainQuery()
     return query;
 }
 
-QNetworkCookie storedCookie()
+QNetworkCookie storedCookie(QNetworkCookie &csrf)
 {
     if (QSettings().value(QLatin1StringView(storageDisabled)).toBool())
         return QNetworkCookie();
@@ -147,18 +164,26 @@ QNetworkCookie storedCookie()
             const auto expiry = QDateTime::fromSecsSinceEpoch(static_cast<qint64>(record.value(u"expires"_s).toDouble()), Qt::UTC);
             cookie = QNetworkCookie(cookieName, record.value(u"session"_s).toString().toLatin1());
             cookie.setExpirationDate(expiry);
+            QNetworkCookie token(csrfName, record.value(u"csrf"_s).toString().toLatin1());
+            token.setExpirationDate(QDateTime::fromSecsSinceEpoch(record.value(u"csrfExpires"_s).toInteger(), Qt::UTC));
+            if (liveCookie(cookie) && liveCsrf(token))
+                csrf = token;
         }
     }
     CFRelease(result);
     return liveCookie(cookie) ? cookie : QNetworkCookie();
 }
 
-bool storeCookie(const QNetworkCookie &cookie)
+bool storeCookie(const QNetworkCookie &cookie, const QNetworkCookie &csrf)
 {
     if (cookie.isSessionCookie())
         return false;
-    const QJsonObject record{{u"session"_s, QString::fromLatin1(cookie.value())},
-                             {u"expires"_s, static_cast<double>(cookie.expirationDate().toSecsSinceEpoch())}};
+    QJsonObject record{{u"session"_s, QString::fromLatin1(cookie.value())},
+                       {u"expires"_s, static_cast<double>(cookie.expirationDate().toSecsSinceEpoch())}};
+    if (liveCsrf(csrf) && !csrf.isSessionCookie()) {
+        record.insert(u"csrf"_s, QString::fromLatin1(csrf.value()));
+        record.insert(u"csrfExpires"_s, csrf.expirationDate().toSecsSinceEpoch());
+    }
     const auto bytes = QJsonDocument(record).toJson(QJsonDocument::Compact);
     const auto data = CFDataCreate(kCFAllocatorDefault, reinterpret_cast<const UInt8 *>(bytes.constData()), bytes.size());
     if (!data)
@@ -195,8 +220,8 @@ bool forgetCookie()
     return false;
 }
 #else
-QNetworkCookie storedCookie() { return QNetworkCookie(); }
-bool storeCookie(const QNetworkCookie &) { return false; }
+QNetworkCookie storedCookie(QNetworkCookie &) { return QNetworkCookie(); }
+bool storeCookie(const QNetworkCookie &, const QNetworkCookie &) { return false; }
 bool forgetCookie() { return true; }
 #endif
 
@@ -229,7 +254,7 @@ public:
     {
         QList<QNetworkCookie> permitted;
         for (const auto &cookie : cookies) {
-            if (cookie.name() != cookieName)
+            if (cookie.name() != cookieName && cookie.name() != csrfName)
                 permitted.append(cookie);
         }
         return QNetworkCookieJar::setCookiesFromUrl(permitted, url);
@@ -244,7 +269,7 @@ BiliAccount::BiliAccount(QNetworkAccessManager &network, Storage storage, QObjec
     : QObject(parent), network_(network), storage_(storage)
 {
     if (storage == Storage::Platform)
-        session_ = storedCookie();
+        session_ = storedCookie(csrf_);
     stored_ = signedIn();
     status_ = stored_ ? QStringLiteral("已从钥匙串恢复会话") : QStringLiteral("使用哔哩哔哩 App 扫码登录");
     pollTimer_.setSingleShot(true);
@@ -379,9 +404,9 @@ void BiliAccount::poll()
             finish(code == 86038 ? QStringLiteral("二维码已过期，请重新获取") : QStringLiteral("未能完成扫码登录，请重试"));
             return;
         }
-        const auto candidate = credentialFrom(reply);
-        if (!candidate.name().isEmpty()) {
-            verify(candidate);
+        const auto candidate = credentialsFrom(reply);
+        if (!candidate.session.name().isEmpty()) {
+            verify(candidate.session, candidate.csrf);
         } else {
             const auto callback = QUrl(data.value(u"url"_s).toString(), QUrl::StrictMode);
             if (isExchangeUrl(callback))
@@ -398,9 +423,9 @@ void BiliAccount::exchange(const QUrl &url, int redirects)
     status_ = QStringLiteral("正在确认登录…");
     emit changed();
     get(url, [this, redirects](QNetworkReply *reply) {
-        const auto candidate = credentialFrom(reply);
-        if (reply->error() == QNetworkReply::NoError && !candidate.name().isEmpty()) {
-            verify(candidate);
+        const auto candidate = credentialsFrom(reply);
+        if (reply->error() == QNetworkReply::NoError && !candidate.session.name().isEmpty()) {
+            verify(candidate.session, candidate.csrf);
             return;
         }
         const auto location = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
@@ -416,17 +441,17 @@ void BiliAccount::refreshProfile()
 {
     if (!busy_ && signedIn()) {
         busy_ = true;
-        verify(session_);
+        verify(session_, csrf_);
     }
 }
 
-void BiliAccount::verify(const QNetworkCookie &candidate)
+void BiliAccount::verify(const QNetworkCookie &candidate, const QNetworkCookie &csrf)
 {
     const bool refreshing = signedIn();
     qrImage_ = QUrl();
     status_ = refreshing ? QStringLiteral("正在刷新账号信息…") : QStringLiteral("正在验证会话…");
     emit changed();
-    get(QUrl(u"https://api.bilibili.com/x/web-interface/nav"_s), [this, candidate, refreshing](QNetworkReply *reply) {
+    get(QUrl(u"https://api.bilibili.com/x/web-interface/nav"_s), [this, candidate, csrf, refreshing](QNetworkReply *reply) {
         const auto result = QJsonDocument::fromJson(reply->readAll()).object();
         const auto code = result.value(u"code"_s).toInt(-1);
         const auto data = result.value(u"data"_s).toObject();
@@ -446,7 +471,8 @@ void BiliAccount::verify(const QNetworkCookie &candidate)
         const bool changedUser = !refreshing || uid != userId_;
         if (!refreshing) {
             session_ = candidate;
-            stored_ = storage_ == Storage::Platform && storeCookie(session_);
+            csrf_ = csrf;
+            stored_ = storage_ == Storage::Platform && storeCookie(session_, csrf_);
             watchExpiry();
         }
         userId_ = uid;
@@ -457,6 +483,27 @@ void BiliAccount::verify(const QNetworkCookie &candidate)
         if (changedUser)
             emit sessionChanged();
     }, candidate.value());
+}
+
+QNetworkReply *BiliAccount::addToWatchLater(const QString &aid)
+{
+    static const QRegularExpression validAid(u"\\A[1-9][0-9]{0,18}\\z"_s);
+    if (!signedIn() || !liveCsrf(csrf_) || !validAid.match(aid).hasMatch() || aid.toLongLong() <= 0)
+        return nullptr;
+
+    // Keep the write token out of QML, the general cookie jar, URLs and redirects.
+    QNetworkRequest request(QUrl(u"https://api.bilibili.com/x/v2/history/toview/add"_s));
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
+    request.setTransferTimeout(12000);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
+    request.setRawHeader("User-Agent", "Mozilla/5.0 (compatible; etherMPV/0.1; Qt)");
+    request.setRawHeader("Origin", "https://www.bilibili.com");
+    request.setRawHeader("Referer", "https://www.bilibili.com/");
+    request.setRawHeader("Cookie", "SESSDATA=" + session_.value() + "; bili_jct=" + csrf_.value());
+    return network_.post(request, "aid=" + aid.toLatin1() + "&csrf=" + csrf_.value());
 }
 
 void BiliAccount::clearPending()
@@ -499,6 +546,7 @@ void BiliAccount::clearSession(const QString &status)
 {
     expiryTimer_.stop();
     session_ = QNetworkCookie();
+    csrf_ = QNetworkCookie();
     stored_ = false;
     userId_.clear();
     displayName_.clear();

@@ -11,9 +11,13 @@ Popup {
     required property var library
     property string page: "feed"
     readonly property bool favorites: page === "favorites"
-    readonly property bool needsLogin: favorites && !profile.signedIn
+    readonly property bool watchLater: page === "watchLater"
+    readonly property bool paged: favorites || watchLater
+    readonly property bool needsLogin: paged && !profile.signedIn
     readonly property bool hasProfile: profile.signedIn && profile.userId.length > 0
     readonly property bool awaitingProfile: page !== "account" && profile.signedIn && !hasProfile
+    property string feedback: ""
+    property bool feedbackOk: false
     signal playRequested(string url)
 
     DesktopTheme { id: theme }
@@ -37,6 +41,7 @@ Popup {
     }
     function navigate(section) {
         if (page === section) return
+        feedback = ""
         profile.cancelLogin()
         library.clear()
         page = section
@@ -46,19 +51,32 @@ Popup {
         if (profile.signedIn && !hasProfile) profile.refreshProfile()
         else if (page === "feed") library.loadRecommendations()
         else if (favorites && hasProfile) library.loadFolders()
+        else if (watchLater && hasProfile) library.loadWatchLater()
     }
     onOpened: load()
     onClosed: {
+        feedback = ""
         profile.cancelLogin()
         library.clear()
     }
     Connections {
         target: hub.profile
         function onSessionChanged() {
-            if (hub.visible && (hub.page === "feed" || (hub.favorites && hub.hasProfile)))
+            hub.feedback = ""
+            if (hub.visible && (hub.page === "feed" || (hub.paged && hub.hasProfile)))
                 hub.load()
         }
     }
+    Connections {
+        target: hub.library
+        function onWatchLaterResult(message, success) {
+            if (!hub.visible || (hub.page !== "feed" && !hub.watchLater)) return
+            hub.feedback = message
+            hub.feedbackOk = success
+            clearFeedback.restart()
+        }
+    }
+    Timer { id: clearFeedback; interval: hub.feedbackOk ? 2600 : 6000; onTriggered: hub.feedback = "" }
 
     component Caption: Text {
         textFormat: Text.PlainText
@@ -112,6 +130,7 @@ Popup {
                 Layout.rightMargin: 16
             }
             Tab { section: "feed"; text: "推荐视频" }
+            Tab { section: "watchLater"; text: "稍后再看" }
             Tab { section: "favorites"; text: "我的收藏" }
             Tab { section: "account"; text: "账号管理" }
             Item { Layout.fillWidth: true }
@@ -141,14 +160,14 @@ Popup {
                 spacing: 10
                 Caption {
                     visible: !hub.favorites
-                    text: hub.profile.signedIn ? "为你推荐" : "大家都在看"
+                    text: hub.watchLater ? "稍后再看" : hub.profile.signedIn ? "为你推荐" : "大家都在看"
                     color: theme.fg
                     font.pixelSize: 17
                     font.weight: Font.DemiBold
                 }
                 Caption {
-                    visible: !hub.favorites && !hub.profile.signedIn && hub.width >= 730
-                    text: "登录后可查看个性化推荐和收藏"
+                    visible: hub.page === "feed" && !hub.profile.signedIn && hub.width >= 730
+                    text: "登录后可加入稍后再看、浏览个人推荐和收藏"
                     color: theme.quiet
                 }
                 ComboBox {
@@ -184,32 +203,39 @@ Popup {
                     }
                     background: Rectangle { radius: 7; color: theme.raised; border.color: theme.border }
                 }
-                Item { Layout.fillWidth: true }
+                Caption {
+                    objectName: "watchLaterFeedback"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: hub.feedback
+                    color: hub.feedbackOk ? theme.accent : theme.errorColor
+                }
                 ActionButton {
-                    visible: !hub.favorites && !hub.profile.signedIn
+                    visible: hub.page === "feed" && !hub.profile.signedIn
                     text: "扫码登录"
                     onClicked: hub.navigate("account")
                 }
                 ActionButton {
-                    visible: hub.favorites && (hub.library.page > 1 || hub.library.hasNext)
+                    objectName: "previousPage"
+                    visible: hub.paged && (hub.library.page > 1 || hub.library.hasNext)
                     text: "上一页"
                     enabled: !hub.library.busy && hub.library.page > 1
                     onClicked: hub.library.loadPage(hub.library.page - 1)
                 }
                 Caption {
-                    visible: hub.favorites && (hub.library.page > 1 || hub.library.hasNext)
+                    visible: hub.paged && (hub.library.page > 1 || hub.library.hasNext)
                     text: "第 " + hub.library.page + " 页"
                 }
                 ActionButton {
                     objectName: "nextPage"
-                    visible: hub.favorites && (hub.library.page > 1 || hub.library.hasNext)
+                    visible: hub.paged && (hub.library.page > 1 || hub.library.hasNext)
                     text: "下一页"
                     enabled: !hub.library.busy && hub.library.hasNext
                     onClicked: hub.library.loadPage(hub.library.page + 1)
                 }
                 ActionButton {
                     objectName: "reloadLibrary"
-                    text: hub.favorites ? "刷新" : "换一批"
+                    text: hub.paged ? "刷新" : "换一批"
                     symbol: "reload"
                     iconSize: 16
                     enabled: !hub.library.busy
@@ -233,7 +259,7 @@ Popup {
                     boundsBehavior: Flickable.StopAtBounds
                     readonly property int columns: Math.max(2, Math.min(4, Math.floor(width / 230)))
                     cellWidth: Math.floor((width - 4) / columns)
-                    cellHeight: Math.round((cellWidth - 14) * 9 / 16) + 92
+                    cellHeight: Math.round((cellWidth - 14) * 9 / 16) + (hub.page === "feed" ? 98 : 92)
                     model: hub.library.videos
                     onModelChanged: positionViewAtBeginning()
                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -244,6 +270,13 @@ Popup {
                         width: grid.cellWidth - 14
                         height: grid.cellHeight - 12
                         video: modelData
+                        showWatchLater: hub.page === "feed" && video.aid.length > 0
+                        adding: showWatchLater && hub.library.addingAids.includes(video.aid)
+                        saved: showWatchLater && hub.library.savedAids.includes(video.aid)
+                        onWatchLaterRequested: {
+                            if (!hub.profile.signedIn) hub.navigate("account")
+                            else hub.library.addToWatchLater(video.aid)
+                        }
                         onClicked: {
                             const link = video.url
                             hub.close()
@@ -266,9 +299,11 @@ Popup {
                         horizontalAlignment: Text.AlignHCenter
                         color: hub.library.error ? theme.errorColor : theme.muted
                         font.pixelSize: 15
-                        text: hub.needsLogin ? "登录后可以查看你的收藏夹"
+                        text: hub.needsLogin ? (hub.watchLater ? "登录后可以查看你的稍后再看" : "登录后可以查看你的收藏夹")
                             : hub.awaitingProfile ? hub.profile.status
-                            : hub.library.error || (!hub.favorites ? "暂时没有可播放的推荐视频"
+                            : hub.library.error || (hub.watchLater ? (hub.library.page > 1 || hub.library.hasNext
+                                ? "这一页没有可播放的视频" : "稍后再看还没有视频，可以从推荐页添加")
+                                : !hub.favorites ? "暂时没有可播放的推荐视频"
                                 : folders.count ? "这一页没有可播放的视频" : "还没有收藏夹")
                     }
                     ActionButton {

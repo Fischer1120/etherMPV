@@ -22,6 +22,7 @@ Item {
     property bool avoidSubtitles: true
 
     readonly property int count: comments.count
+    readonly property bool hasScrolling: items.scrolling > 0
     readonly property string errorString: comments.errorString
     readonly property real timelinePosition: isFinite(position - offset) ? position - offset : 0
     property bool initialized: false
@@ -85,7 +86,11 @@ Item {
     }
 
     Repeater {
+        id: items
+        property int scrolling: 0
         model: comments
+        onItemAdded: (index, item) => { if (item.commentVelocity !== 0) ++scrolling }
+        onItemRemoved: (index, item) => { if (item && item.commentVelocity !== 0) --scrolling }
 
         Text {
             required property string commentText
