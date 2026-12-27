@@ -2,6 +2,9 @@
 #include "account/BiliAccount.h"
 #include "account/BiliLibrary.h"
 #include "VideoSurface.h"
+#include "SeekPreview.h"
+#include "ShortcutMap.h"
+#include "render/PerformanceMonitor.h"
 #include "danmaku/Danmaku.h"
 #include "render/RenderProfiles.h"
 #include "online/OnlineResolver.h"
@@ -11,13 +14,16 @@
 #include <QQmlContext>
 #include <QQuickWindow>
 #include <QQuickStyle>
+#include <QScreen>
 #include <QSurfaceFormat>
 #include <QUrlQuery>
 #include <QDir>
 #include <QSettings>
+#include <QTemporaryDir>
 #include <QIcon>
 #include <QFileInfo>
 #include <clocale>
+#include <optional>
 #ifdef Q_OS_WIN
 #include <QAbstractNativeEventFilter>
 #include <QPlatformSurfaceEvent>
@@ -117,13 +123,24 @@ int main(int argc,char **argv) {
 #endif
     registerDanmakuTypes();
     qmlRegisterType<VideoSurface>("Desktop",1,0,"VideoSurface");
+    qmlRegisterType<SeekPreview>("Desktop",1,0,"SeekPreview");
     auto args=app.arguments().mid(1);
     bool safe=args.removeAll("--safe")>0;
+    const bool benchmark = qEnvironmentVariableIsSet("MPVDESKTOP_BENCH");
+    // Keep the QML settings used by automated playback separate from real preferences.
+    std::optional<QTemporaryDir> benchmarkSettings;
+    if (benchmark) {
+        benchmarkSettings.emplace();
+        if (!benchmarkSettings->isValid()) return 5;
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, benchmarkSettings->path());
+    }
     Player session(safe);
+    PerformanceMonitor performance(session.handle());
     VideoSurface::session=&session;
     RenderProfiles profiles;
     QNetworkAccessManager loginNetwork;
-    const bool benchmark = qEnvironmentVariableIsSet("MPVDESKTOP_BENCH");
+    ShortcutMap shortcuts(!benchmark && !safe);
     BiliAccount account(loginNetwork, benchmark ? BiliAccount::Storage::Memory : BiliAccount::Storage::Platform);
     OnlineResolver online;
     BiliLibrary library(account, *online.networkManager());
@@ -138,14 +155,39 @@ int main(int argc,char **argv) {
         engine.addImportPath(bundledQml);
 #endif
     engine.rootContext()->setContextProperty("player",&session);
+    engine.rootContext()->setContextProperty("mediaHistory", session.history());
+    engine.rootContext()->setContextProperty("keymap", &shortcuts);
+    engine.rootContext()->setContextProperty("performanceMonitor", &performance);
     engine.rootContext()->setContextProperty("profiles",&profiles);
     engine.rootContext()->setContextProperty("online",&online);
     engine.rootContext()->setContextProperty("account",&account);
     engine.rootContext()->setContextProperty("biliLibrary",&library);
+    // Place a benchmark on the requested display before making the window visible.
+    QScreen *testScreen = nullptr;
+    if (benchmark && qEnvironmentVariable("MPVDESKTOP_BENCH_SCREEN") == "secondary") {
+        for (auto *screen : app.screens()) {
+            if (screen != app.primaryScreen()) {
+                testScreen = screen;
+                break;
+            }
+        }
+        if (!testScreen) {
+            qWarning() << "No secondary screen available";
+            return 4;
+        }
+        engine.setInitialProperties({{"visible", false}});
+    }
     engine.load(QUrl("qrc:/Main.qml"));
     if(engine.rootObjects().isEmpty())return 1;
     auto window=qobject_cast<QQuickWindow*>(engine.rootObjects().first());
     if(!window)return 1;
+    if (testScreen) {
+        window->setScreen(testScreen);
+        window->setPosition(testScreen->availableGeometry().center() - QPoint(window->width()/2, window->height()/2));
+        window->show();
+        qInfo() << "Benchmark screen" << window->screen()->name() << window->geometry();
+    }
+    performance.setWindow(window);
     QObject::connect(window, &QWindow::visibilityChanged, &session, [&session](QWindow::Visibility visibility) {
         session.setVideoVisible(visibility != QWindow::Hidden && visibility != QWindow::Minimized);
     });

@@ -1,19 +1,14 @@
 #include "Player.h"
-#include <QSettings>
 #include <QStandardPaths>
 #include <QDir>
-#include <QCryptographicHash>
 #include <QFileInfo>
 #include <QDebug>
+#include <utility>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
 
-static QString historyKey(const QString &file) {
-    return "position/" + QString::fromLatin1(QCryptographicHash::hash(file.toUtf8(),QCryptographicHash::Sha256).toHex());
-}
-
-Player::Player(bool safe):safeMode(safe) {
+Player::Player(bool safe):safeMode(safe), recent(!qEnvironmentVariableIsSet("MPVDESKTOP_BENCH")) {
     core=mpv_create();
     if(!core) qFatal("mpv_create failed");
     const auto config=QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
@@ -26,6 +21,9 @@ Player::Player(bool safe):safeMode(safe) {
     for(auto key:{"config","osc","input-default-bindings","input-vo-keyboard","terminal","ytdl","load-scripts","load-auto-profiles"})
         mpv_set_option_string(core,key,"no");
     mpv_set_option_string(core,"vo","libmpv");
+    // The window may stop submitting render jobs while minimized. Keep software
+    // decoding independent of the Qt render thread, even with advanced control.
+    mpv_set_option_string(core,"vd-lavc-dr","no");
     mpv_set_option_string(core,"gpu-shader-cache","yes");
     mpv_set_option_string(core,"video-timing-offset","0");
     mpv_set_option_string(core,"hwdec","auto");
@@ -57,10 +55,11 @@ Player::Player(bool safe):safeMode(safe) {
     for(const auto key:{"time-pos","duration","volume","speed"})
         mpv_observe_property(core,0,key,MPV_FORMAT_DOUBLE);
     mpv_observe_property(core,0,"pause",MPV_FORMAT_FLAG);
-    mpv_observe_property(core,0,"track-list",MPV_FORMAT_NONE);
+    mpv_observe_property(core,0,"track-list",MPV_FORMAT_NODE);
     for (auto name:{"video-params/w","video-params/h","video-params/dw","video-params/dh",
                     "video-params/gamma","hwdec-current","container-fps","frame-drop-count",
-                    "decoder-frame-drop-count","avsync","estimated-vf-fps","video-out-params/w","video-out-params/h"})
+                    "decoder-frame-drop-count","avsync","estimated-vf-fps",
+                    "video-out-params/dw","video-out-params/dh","video-out-params/rotate"})
         mpv_observe_property(core,42,name,MPV_FORMAT_STRING);
     mpv_set_wakeup_callback(core,[](void *ctx) {
         auto self=static_cast<Player*>(ctx);
@@ -81,13 +80,21 @@ Player::~Player(){
     mpv_terminate_destroy(core);
     if(qEnvironmentVariableIsSet("MPVDESKTOP_BENCH"))qInfo()<<"Player released";
 }
-void Player::command(QStringList args){
+void Player::command(QStringList args, quint64 request){
     QList<QByteArray> buf;
     QList<const char*> ptr;
     for(auto &v:args) buf.append(v.toUtf8());
     for(auto &v:buf) ptr.append(v.constData());
     ptr.append(nullptr);
-    mpv_command_async(core,0,ptr.data());
+    const int result = mpv_command_async(core,request,ptr.data());
+    if (result < 0) {
+        if (request && request == loadingRequest) {
+            loadingRequest = 0;
+            label.clear();
+            emit state();
+        }
+        emit message(QString::fromUtf8(mpv_error_string(result)));
+    }
 }
 void Player::set(const QString &key,const QString &value) {
     auto bytes=value.toUtf8();
@@ -108,12 +115,6 @@ void Player::checkWrite(quint64 id,int code){
     emit message(QString("未应用 %1 · %2").arg(key,QString::fromUtf8(mpv_error_string(code))));
     qWarning()<<"mpv rejected option"<<key<<code;
 }
-QString Player::get(const char *key) const {
-    auto value=mpv_get_property_string(core,key);
-    QString result=QString::fromUtf8(value);
-    mpv_free(value);
-    return result;
-}
 void Player::renderReady(QString name,bool supportsRtx,bool outputHdr) {
     resetPacing();
     initialized=!name.isEmpty();
@@ -121,7 +122,12 @@ void Player::renderReady(QString name,bool supportsRtx,bool outputHdr) {
     if(!initialized) emit message("图形接口初始化失败，请检查 GPU 驱动");
     else {
         qInfo()<<"Renderer:"<<backend;
-        if(!pending.isEmpty()) {auto req=pending; pending.clear(); open(req[0],req[1],req[2],req[3]);}
+        if(!pending.isEmpty()) {
+            const auto req = std::exchange(pending, {});
+            const auto subtitles = std::exchange(subtitlesToAdd, {});
+            open(req[0],req[1],req[2],req[3],req[4]);
+            subtitlesToAdd = subtitles;
+        }
     }
     rtxDelay.start(100);
     emit state();
@@ -173,13 +179,13 @@ void Player::updateRtx() {
     if(!nvidia) notes<<"需使用支持增强的 NVIDIA D3D11 设备";
     else if(!loaded) notes<<"等待视频";
     else {
-        int w=get("video-params/w").toInt(),h=get("video-params/h").toInt();
+        int w=telemetry.value("video-params/w").toInt(),h=telemetry.value("video-params/h").toInt();
         if(vsr && w>0 && h>0){
             double scale=qMin(double(output.width())/w,double(output.height())/h);
             if(scale>1.001) filters<<"scaling-mode=nvidia"<<"scale="+QString::number(qMin(4.,scale),'f',4);
             else notes<<"当前画面无需放大";
         }
-        QString gamma=get("video-params/gamma");
+        QString gamma=telemetry.value("video-params/gamma");
         if(convert){
             if(!hdr) notes<<"当前输出未启用 HDR";
             else if(gamma=="pq"||gamma=="hlg") notes<<"原生 HDR 无需转换";
@@ -196,9 +202,9 @@ void Player::updateRtx() {
     rtxInfo=notes.isEmpty()?"未开启":notes.join(" · ");
     emit state();
 }
-QStringList Player::recent() const { return QSettings().value("recent").toStringList(); }
 void Player::snapshotPosition(){
-    if(!qEnvironmentVariableIsSet("MPVDESKTOP_BENCH")&&loaded&&!filename.isEmpty()&&total>0) QSettings().setValue(historyKey(filename),pos>5 && pos<total-8?pos:0);
+    if (loaded && total > 0)
+        recent.savePosition(filename, pos > 5 && pos < total - 8 ? pos : 0);
 }
 bool Player::prepareClose(){
     if(!loaded)return true;
@@ -217,12 +223,12 @@ bool Player::prepareClose(){
     }
     return false;
 }
-void Player::open(QString url,QString audio,QString referrer,QString name) {
-    if(!initialized){pending={url,audio,referrer,name};return;}
+void Player::open(QString url,QString audio,QString referrer,QString name,QString original) {
+    if(!initialized){pending={url,audio,referrer,name,original};subtitlesToAdd.clear();return;}
     if(!name.isEmpty() && name==customTitle && total>0 && pos>0) resumeOnline=pos;
     else resumeOnline=0;
+    url = recent.normalize(url);
     QUrl source(url);
-    if(source.isLocalFile()) url=source.toLocalFile();
     const bool local=QFileInfo(url).isFile();
     if(!local && !(source.isValid() && (source.scheme()=="http"||source.scheme()=="https") && !source.host().isEmpty())){
         emit message("无法打开这个文件或链接");return;
@@ -230,34 +236,145 @@ void Player::open(QString url,QString audio,QString referrer,QString name) {
     snapshotPosition();
     resetPacing();
     filename=local?QFileInfo(url).absoluteFilePath():QString();
-    if(local && !qEnvironmentVariableIsSet("MPVDESKTOP_BENCH")){auto list=recent();list.removeAll(filename); list.prepend(filename); QSettings().setValue("recent",list.mid(0,12));}
+    media = local ? filename : url;
+    referrerUrl = referrer;
+    historySource = local ? filename : !original.isEmpty() ? original : name.isEmpty() ? url : QString();
+    subtitlesToAdd.clear();
+    trackRequest = 0;
+    updateTracks(nullptr);
     customTitle=name; label=local?QFileInfo(url).fileName():name.isEmpty()?source.host():name;
     pos=total=0;loaded=false;emit timeChanged(); emit state();
     set("referrer",referrer);
     set("user-agent",referrer.isEmpty()?"etherMPV":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
     set("pause","no");
-    command({"loadfile",local?filename:url,"replace"});
     audioToAdd=audio;
+    loadingRequest = ++sequence;
+    command({"loadfile",media,"replace"}, loadingRequest);
+}
+double Player::displayAspect() const
+{
+    const double w = telemetry.value("video-out-params/dw").toDouble();
+    const double h = telemetry.value("video-out-params/dh").toDouble();
+    if (w <= 0 || h <= 0) return 0;
+    const auto rotation = telemetry.value("video-out-params/rotate").toInt();
+    return rotation % 180 == 0 ? w / h : h / w;
 }
 void Player::toggle(){command({"cycle","pause"});}
 void Player::seek(double seconds){command({"seek",QString::number(qMax(0.,seconds),'f',3),"absolute+exact"});}
 void Player::setVolume(double v){set("volume",QString::number(qBound(0.,v,130.)));}
-void Player::setSpeed(double v){set("speed",QString::number(qBound(0.25,v,4.)));}
-void Player::addSubtitle(QUrl url){if(url.isLocalFile())command({"sub-add",url.toLocalFile(),"select"});}
-void Player::selectTrack(int i){
-    if(i>=0 && i<trackKeys.size()) set(trackKeys[i].section(':',0,0),trackKeys[i].section(':',1,1));
+void Player::setSpeed(double v){
+    if (qIsFinite(v)) set("speed",QString::number(qBound(0.25,v,4.)));
 }
-void Player::updateTracks(){
-    trackNames.clear();trackKeys.clear();
-    int n=get("track-list/count").toInt();
-    for(int i=0;i<n;i++){
-        QByteArray k="track-list/"+QByteArray::number(i)+"/";
-        QString t=get(k+"type"), id=get(k+"id");
-        if(t!="audio"&&t!="sub")continue;
-        trackKeys<<(t=="audio"?"aid:":"sid:")+id;
-        trackNames<<(get(k+"selected")=="yes"?"✓ ":"  ")+(t=="audio"?QString("音轨 "):QString("字幕 "))+id+"  "+get(k+"lang")+" "+get(k+"title");
+void Player::addSubtitle(QUrl url)
+{
+    if (!url.isLocalFile() || !QFileInfo(url.toLocalFile()).isFile()) {
+        emit message(tr("找不到外挂字幕文件"));
+        return;
     }
-    trackKeys<<"sid:no";trackNames<<"关闭字幕";emit state();
+    const auto path = QFileInfo(url.toLocalFile()).absoluteFilePath();
+    if (!loaded || trackRequest) {
+        if (pending.isEmpty() && !loadingRequest && label.isEmpty())
+            emit message(tr("请先打开视频"));
+        else if (!subtitlesToAdd.contains(path))
+            subtitlesToAdd.append(path);
+        return;
+    }
+    for (const auto &track : std::as_const(subtitleList)) {
+        const auto item = track.toMap();
+        if (item.value("file").toString() == path) {
+            selectSubtitle(item.value("id").toInt());
+            return;
+        }
+    }
+    command({"sub-add", path, "select"});
+}
+
+void Player::selectSubtitle(int id)
+{
+    if (!loaded) return;
+    if (id == 0) {
+        set("file-local-options/sid", "no");
+        recent.rememberSubtitle(historySource, 0, {});
+        return;
+    }
+    for (const auto &track : std::as_const(subtitleList)) {
+        const auto item = track.toMap();
+        if (item.value("id").toInt() == id) {
+            set("file-local-options/sid", QString::number(id));
+            set("file-local-options/sub-visibility", "yes");
+            recent.rememberSubtitle(historySource, id, item.value("file").toString());
+            return;
+        }
+    }
+}
+
+void Player::selectAudio(int id)
+{
+    if (!loaded) return;
+    for (const auto &track : std::as_const(audioList)) {
+        if (track.toMap().value("id").toInt() == id) {
+            set("file-local-options/aid", QString::number(id));
+            return;
+        }
+    }
+}
+
+void Player::updateTracks(const mpv_node *tracks)
+{
+    // Consume one consistent track-list snapshot instead of querying mpv
+    // synchronously for every field on every track.
+    QVariantList audio, subtitles;
+    int nextAid = 0, nextSid = 0;
+    const auto list = tracks && tracks->format == MPV_FORMAT_NODE_ARRAY ? tracks->u.list : nullptr;
+    for (int i = 0; list && i < list->num; ++i) {
+        const auto &node = list->values[i];
+        if (node.format != MPV_FORMAT_NODE_MAP) continue;
+        const auto fields = node.u.list;
+        int id = 0;
+        bool selected = false;
+        QString type, lang, title, file;
+        for (int j = 0; j < fields->num; ++j) {
+            const QByteArrayView key(fields->keys[j]);
+            const auto &value = fields->values[j];
+            if (key == "id" && value.format == MPV_FORMAT_INT64) id = int(value.u.int64);
+            if (key == "selected" && value.format == MPV_FORMAT_FLAG) selected = value.u.flag;
+            if (value.format != MPV_FORMAT_STRING) continue;
+            if (key == "type") type = QString::fromUtf8(value.u.string);
+            if (key == "lang") lang = QString::fromUtf8(value.u.string);
+            if (key == "title") title = QString::fromUtf8(value.u.string);
+            if (key == "external-filename") file = QString::fromUtf8(value.u.string);
+        }
+        if (id <= 0 || (type != "sub" && type != "audio")) continue;
+        if (!file.isEmpty() && type == "sub") {
+            file = recent.normalize(file);
+            if (!QDir::isAbsolutePath(file)) file.clear();
+            if (title.isEmpty()) title = QFileInfo(file).fileName();
+        }
+        const bool sub = type == "sub";
+        if (selected) (sub ? nextSid : nextAid) = id;
+        const auto description = (QString::number(id) + "   " + lang + "  " + title).trimmed();
+        (sub ? subtitles : audio).append(QVariantMap{{"id", id}, {"label", description},
+                                                    {"file", sub ? file : QString()}});
+    }
+    if (subtitleList == subtitles && audioList == audio && sid == nextSid && aid == nextAid) return;
+    audioList = audio;
+    subtitleList = subtitles;
+    aid = nextAid;
+    sid = nextSid;
+    emit tracksChanged();
+}
+
+void Player::restoreTracks()
+{
+    const auto saved = recent.subtitle(historySource);
+    if (!subtitlesToAdd.isEmpty()) {
+        for (const auto &path : std::exchange(subtitlesToAdd, {}))
+            addSubtitle(QUrl::fromLocalFile(path));
+    } else if (!saved.file.isEmpty()) {
+        addSubtitle(QUrl::fromLocalFile(saved.file));
+    } else if (saved.id >= 0) {
+        selectSubtitle(saved.id);
+    }
 }
 void Player::resetPacing() {
     pacing.reset();
@@ -298,6 +415,16 @@ void Player::samplePacing() {
     }
 }
 
+void Player::setVideoVisible(bool value)
+{
+    if (videoVisible == value) return;
+    videoVisible = value;
+    pacing.reset();
+    // Do not charge skipped presentations while minimized to visible playback.
+    if (qEnvironmentVariableIsSet("MPVDESKTOP_BENCH") && !closing)
+        qInfo() << "progress" << pos << backend;
+}
+
 void Player::refresh(){
 #ifdef Q_OS_WIN
     // Reset the idle display timer only during playback. No persistent power policy.
@@ -305,7 +432,7 @@ void Player::refresh(){
 #endif
     auto hw=telemetry.value("hwdec-current");
     if(qEnvironmentVariableIsSet("MPVDESKTOP_BENCH") && !closing){
-        if(displayOn && playing())
+        if(displayOn && videoVisible && playing())
             qInfo()<<"sample"<<pos<<backend<<hw<<"dropped"<<telemetry.value("frame-drop-count")<<"dec-drop"<<telemetry.value("decoder-frame-drop-count")<<"avsync"<<telemetry.value("avsync")<<"fps"<<telemetry.value("estimated-vf-fps")
                    <<"source"<<telemetry.value("video-params/w")<<telemetry.value("video-params/h")<<frameRate()<<"output"<<output;
         else qInfo()<<"progress"<<pos<<backend;
@@ -335,20 +462,47 @@ void Player::drain(){
         if(e->event_id==MPV_EVENT_SET_PROPERTY_REPLY) {
             if(e->error<0)checkWrite(e->reply_userdata,e->error);
             else writes.remove(e->reply_userdata);
-        } else if(e->event_id==MPV_EVENT_FILE_LOADED){
-            loaded=true;
-            if(!audioToAdd.isEmpty()){command({"audio-add",audioToAdd,"select"});audioToAdd.clear();}
-            if(!filename.isEmpty() && !qEnvironmentVariableIsSet("MPVDESKTOP_BENCH")){
-                double saved=QSettings().value(historyKey(filename)).toDouble();
-                if(saved>0) seek(saved);
+        } else if (e->event_id == MPV_EVENT_COMMAND_REPLY && loadingRequest
+                   && e->reply_userdata == loadingRequest) {
+            loadingRequest = 0;
+            if (e->error < 0) {
+                label.clear();
+                emit state();
+                emit message(tr("播放失败 · ") + QString::fromUtf8(mpv_error_string(e->error)));
             }
+        } else if(e->event_id==MPV_EVENT_FILE_LOADED){
+            // Another loadfile may already be queued behind an old file's events.
+            if (loadingRequest || closing) continue;
+            loaded=true;
+            recent.record(historySource, customTitle);
+            if(!audioToAdd.isEmpty()){command({"audio-add",audioToAdd,"select"});audioToAdd.clear();}
+            const double saved = recent.position(filename);
+            if (saved > 0) seek(saved);
             if(resumeOnline>0){seek(resumeOnline);resumeOnline=0;}
-            updateTracks();refresh();rtxDelay.start(160);
+            // With advanced render control the GUI must never block on mpv.
+            // Request a snapshot even when the new tracks equal the last file's.
+            trackRequest = ++sequence;
+            if (mpv_get_property_async(core, trackRequest, "track-list", MPV_FORMAT_NODE) < 0) {
+                trackRequest = 0;
+                restoreTracks();
+            }
+            refresh();rtxDelay.start(160);
+        } else if (e->event_id == MPV_EVENT_GET_PROPERTY_REPLY && trackRequest
+                   && e->reply_userdata == trackRequest) {
+            trackRequest = 0;
+            if (!loaded || closing) continue;
+            const auto *p = static_cast<mpv_event_property *>(e->data);
+            if (e->error >= 0 && p && p->format == MPV_FORMAT_NODE && p->data)
+                updateTracks(static_cast<mpv_node *>(p->data));
+            restoreTracks();
         } else if(e->event_id==MPV_EVENT_SEEK || e->event_id==MPV_EVENT_PLAYBACK_RESTART){
             pacing.reset();
         } else if(e->event_id==MPV_EVENT_END_FILE){
             auto *end=static_cast<mpv_event_end_file*>(e->data);
+            if (loadingRequest && !closing) continue;
             loaded=false;
+            trackRequest = 0;
+            updateTracks(nullptr);
             if(closing){
                 if(qEnvironmentVariableIsSet("MPVDESKTOP_BENCH"))qInfo()<<"Playback stopped";
                 emit stoppedForClose();
@@ -356,8 +510,7 @@ void Player::drain(){
             }
             if(end->reason==MPV_END_FILE_REASON_ERROR) {label.clear();emit message("播放失败 · "+QString::fromUtf8(mpv_error_string(end->error)));}
             if(end->reason==MPV_END_FILE_REASON_EOF){
-                if(!filename.isEmpty() && !qEnvironmentVariableIsSet("MPVDESKTOP_BENCH"))
-                    QSettings().remove(historyKey(filename));
+                recent.savePosition(filename, 0);
                 label.clear();chain.clear();status.clear();pos=total=0;emit timeChanged();
                 emit finished();
             }
@@ -368,9 +521,23 @@ void Player::drain(){
             if(e->reply_userdata==42){
                 if(p->data && p->format==MPV_FORMAT_STRING)telemetry[key]=QString::fromUtf8(*static_cast<char**>(p->data));
                 else telemetry.remove(key);
+                if (key.startsWith("video-out-params/")) emit displayAspectChanged();
                 continue;
             }
-            if(key=="track-list"){if(loaded)updateTracks();continue;}
+            if (key == "track-list") {
+                if (loaded && !trackRequest && p->format == MPV_FORMAT_NODE && p->data) {
+                    const auto previousSid = sid;
+                    updateTracks(static_cast<mpv_node *>(p->data));
+                    if (sid && sid != previousSid) {
+                        for (const auto &track : std::as_const(subtitleList)) {
+                            const auto item = track.toMap();
+                            if (item.value("id").toInt() == sid)
+                                recent.rememberSubtitle(historySource, sid, item.value("file").toString());
+                        }
+                    }
+                }
+                continue;
+            }
             if(!p->data)continue;
             if(p->format==MPV_FORMAT_FLAG){paused=*static_cast<int*>(p->data);pacing.reset();}
             if(p->format==MPV_FORMAT_DOUBLE){

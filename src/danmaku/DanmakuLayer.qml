@@ -10,6 +10,10 @@ Item {
     property real position: 0
     property bool playing: false
     property real speed: 1
+    property real scrollSpeed: 1
+    property bool mergeEnabled: false
+    property int mergeMinimum: 2
+    property real mergeInterval: 5
     property real offset: 0
     property real fontSize: 24
     property string fontFamily: comments.defaultFontFamily
@@ -22,12 +26,16 @@ Item {
     property bool avoidSubtitles: true
 
     readonly property int count: comments.count
+    readonly property bool loading: comments.loading
+    readonly property int densityRevision: comments.revision
     readonly property bool hasScrolling: items.scrolling > 0
     readonly property string errorString: comments.errorString
     readonly property real timelinePosition: isFinite(position - offset) ? position - offset : 0
     property bool initialized: false
 
     clip: true
+
+    signal loadFinished(url source, bool success, string error)
 
     function load(source: url): bool {
         return comments.load(source)
@@ -37,8 +45,32 @@ Item {
         return comments.loadXml(xml)
     }
 
+    function loadAsync(source: url) {
+        comments.loadAsync(source)
+    }
+
+    function loadXmlAsync(xml: var) {
+        comments.loadXmlAsync(xml)
+    }
+
+    function importRules(source: url): string {
+        return comments.importRules(source)
+    }
+
+    function exportRules(target: url, rules: string): bool {
+        return comments.exportRules(target, rules)
+    }
+
+    function densityBins(duration: real, bins: int): var {
+        return comments.densityBins(duration, bins, offset)
+    }
+
     function pushLive(text: string): bool {
         return comments.pushLive(text)
+    }
+
+    function queueLive(text: string) {
+        comments.queueLive(text)
     }
 
     function clear() {
@@ -51,7 +83,8 @@ Item {
 
     function configureModel() {
         comments.configure(width, height, fontSize, visible ? density : 0, area, blocked,
-                           avoidSubtitles, fontFamily, bold)
+                           avoidSubtitles, fontFamily, bold, scrollSpeed,
+                           mergeEnabled, mergeMinimum, mergeInterval)
     }
 
     function scheduleConfiguration() {
@@ -66,6 +99,11 @@ Item {
     }
 
     onWidthChanged: scheduleConfiguration()
+    onScrollSpeedChanged: scheduleConfiguration()
+    onMergeEnabledChanged: scheduleConfiguration()
+    onMergeMinimumChanged: scheduleConfiguration()
+    onMergeIntervalChanged: scheduleConfiguration()
+    onOffsetChanged: ++comments.revision
     onHeightChanged: scheduleConfiguration()
     onFontSizeChanged: scheduleConfiguration()
     onDensityChanged: scheduleConfiguration()
@@ -83,6 +121,9 @@ Item {
 
     DanmakuModel {
         id: comments
+        property int revision: 0
+        onDensityChanged: ++revision
+        onLoadFinished: (source, success, error) => root.loadFinished(source, success, error)
     }
 
     Repeater {

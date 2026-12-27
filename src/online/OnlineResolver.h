@@ -46,7 +46,7 @@ public:
 
 signals:
     void streamReady(QString url, QString audio, QString referrer, QString title);
-    void xmlReady(QString xml);
+    void xmlReady(QByteArray xml, bool manual);
     void liveComment(QString text);
     void failed(QString message);
     void choicesChanged();

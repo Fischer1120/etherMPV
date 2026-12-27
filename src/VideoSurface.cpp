@@ -65,6 +65,7 @@ class VideoNode final: public QObject, public QSGSimpleTextureNode {
     }
 public:
     VideoNode(VideoSurface *surfaceItem,QQuickWindow *w,Player *p):window(w),item(surfaceItem),player(p) {
+        setFiltering(QSGTexture::Linear);
         bool nvidia=false,compat=qEnvironmentVariableIsSet("MPVDESKTOP_COMPAT");
 #ifdef Q_OS_WIN
         device=static_cast<ID3D11Device*>(w->rendererInterface()->getResource(w,QSGRendererInterface::DeviceResource));
@@ -120,8 +121,12 @@ public:
 #endif
         for(auto mode:{MPV_RENDER_RENDERER_GPU_NEXT,MPV_RENDER_RENDERER_GPU}){
             if(compat && QByteArray(mode)=="gpu-next")continue;
+            // vo-passes is dispatched on the render thread. Player only issues
+            // asynchronous requests and render() services even non-frame wakes.
+            int advanced = 1;
             mpv_render_param params[]={{MPV_RENDER_PARAM_API_TYPE,const_cast<char*>(api)},platform,
-                {MPV_RENDER_PARAM_RENDERER,const_cast<char*>(mode)}, display, {MPV_RENDER_PARAM_INVALID,nullptr}};
+                {MPV_RENDER_PARAM_RENDERER,const_cast<char*>(mode)}, {MPV_RENDER_PARAM_ADVANCED_CONTROL,&advanced},
+                display, {MPV_RENDER_PARAM_INVALID,nullptr}};
             int err=mpv_render_context_create(&context,p->handle(),params);
             if(err>=0){name=QString::fromLatin1(mode);break;}
             qWarning()<<mode<<mpv_error_string(err);

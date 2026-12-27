@@ -29,6 +29,10 @@ cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 if ((win)); then
     cp .work/core/bin/*mpv*.dll build/
+else
+    # libmpv's indirect dependencies (including the locally built libplacebo)
+    # must also be discoverable by the test executables before packaging.
+    export LD_LIBRARY_PATH="$root/.work/core/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 ctest --test-dir build --output-on-failure
 if ((win)); then
@@ -77,8 +81,10 @@ else
     cp -R LICENSE third_party "$root/.work/AppDir/usr/"
     cp src/danmaku/NOTICE "$root/.work/AppDir/usr/KikoPlay.txt"
     cp src/icons/mark.svg .work/mpvdesktop.svg
+    # Keep the scalable desktop icon and provide the PNG required by AppImage.
+    rsvg-convert -w 256 -h 256 -o .work/AppDir/mpvdesktop.png src/icons/mark.svg
+    ln -sfn mpvdesktop.png .work/AppDir/.DirIcon
     export QML_SOURCES_PATHS="$root/src" QMAKE="$(command -v qmake6 || command -v qmake)"
-    export LD_LIBRARY_PATH="$root/.work/core/lib:${LD_LIBRARY_PATH:-}"
     export OUTPUT="$root/out/etherMPV-Linux-x86_64.AppImage"
     linuxdeploy --appdir .work/AppDir -d packaging/linux/org.mpvdesktop.player.desktop -i .work/mpvdesktop.svg --plugin qt --output appimage
 fi

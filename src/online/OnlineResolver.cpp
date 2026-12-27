@@ -14,7 +14,6 @@
 #include <QStandardPaths>
 #include <QUrlQuery>
 #include <QUuid>
-#include <QXmlStreamReader>
 #include <QtEndian>
 
 #include <QMap>
@@ -1040,29 +1039,10 @@ void OnlineResolver::loadXml(QUrl url, bool manual)
 {
     get(url, sourceHost(url) ? biliHome : QUrl(), RequestType::Comments,
         [this, manual](const QByteArray &body, QString error) {
-        if (error.isEmpty()) {
-            QXmlStreamReader reader(body);
-            while (!reader.atEnd() && !reader.isStartElement()) {
-                if (reader.readNext() == QXmlStreamReader::DTD) {
-                    error = tr("弹幕 XML 包含不支持的文档类型声明。");
-                    break;
-                }
-            }
-            if (error.isEmpty() && (!reader.isStartElement() || reader.name() != u"i")) {
-                error = tr("该地址没有返回哔哩哔哩弹幕 XML。");
-            } else if (error.isEmpty()) {
-                while (!reader.atEnd()) {
-                    if (reader.readNext() == QXmlStreamReader::DTD) {
-                        error = tr("弹幕 XML 包含不支持的文档类型声明。");
-                        break;
-                    }
-                }
-                if (reader.hasError())
-                    error = tr("无法读取弹幕 XML。");
-            }
-        }
+        // Keep the bounded response as bytes. DanmakuModel validates and parses
+        // the complete document on its worker before replacing visible comments.
         if (error.isEmpty())
-            emit xmlReady(QString::fromUtf8(body));
+            emit xmlReady(body, manual);
         else if (manual)
             emit failed(std::move(error));
     });

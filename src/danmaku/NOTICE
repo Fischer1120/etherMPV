@@ -21,3 +21,5 @@ Adapted portions and modifications
 
 The Qt Quick overlay, model, seek scheduling, lane allocation across comment
 types, literal keyword filter and live input were implemented for this player.
+Local additions include asynchronous parsing and filtering, rolling speed
+controls, time-window grouping, keyword file import/export and density bins.

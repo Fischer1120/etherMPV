@@ -6,6 +6,10 @@ on:
         description: Also test Linux and macOS
         type: boolean
         default: false
+      macos_intel:
+        description: Use an Intel Mac for the optional macOS test if Apple Silicon runners are busy
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -13,7 +17,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -49,19 +53,19 @@ jobs:
         run: |
           ./tests/check-measurement.ps1
           ./packaging/windows/smoke.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Windows-player
           path: out/portable/etherMPV.exe
           if-no-files-found: error
           retention-days: 3
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Windows-sources
           path: out/sources/
           if-no-files-found: error
           compression-level: 0
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: success() || failure()
         with:
           name: Windows-x64
@@ -75,7 +79,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.3'
@@ -83,7 +87,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake meson ninja-build pkg-config python3-jinja2 libass-dev libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libegl-dev libgl-dev libva-dev libdrm-dev libx11-dev libxext-dev libxpresent-dev libxrandr-dev libxv-dev libxss-dev libxinerama-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev wayland-protocols liblcms2-dev libluajit-5.1-dev libcurl4-openssl-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libshaderc-dev libfuse2t64 libsecret-1-dev gnome-keyring dbus-daemon
+          sudo apt-get install -y cmake meson ninja-build ffmpeg librsvg2-bin pkg-config python3-jinja2 libass-dev libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libegl-dev libgl-dev libva-dev libdrm-dev libx11-dev libxext-dev libxpresent-dev libxrandr-dev libxv-dev libxss-dev libxinerama-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev wayland-protocols liblcms2-dev libluajit-5.1-dev libcurl4-openssl-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libshaderc-dev libfuse2t64 libsecret-1-dev gnome-keyring dbus-daemon
           mkdir -p .work/bin
           for tool in linuxdeploy linuxdeploy-plugin-qt; do
             curl -fsSL --retry 3 "https://github.com/linuxdeploy/$tool/releases/download/continuous/$tool-x86_64.AppImage" -o ".work/bin/$tool"
@@ -103,13 +107,22 @@ jobs:
           '
       - name: Verify Linux OpenGL playback
         run: |
-          sudo apt-get install -y xvfb xauth libgl1-mesa-dri ffmpeg
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri
           export LD_LIBRARY_PATH="$PWD/.work/core/lib:${LD_LIBRARY_PATH:-}"
           export MPVDESKTOP_TEST_DIR="$RUNNER_TEMP/captures" MPVDESKTOP_BENCH=10
           ffmpeg -v error -f lavfi -i color=red:size=320x180:rate=24 -t 35 clip.y4m
           timeout 60 xvfb-run -a build/etherMPV "$PWD/clip.y4m" >player.log 2>&1 || { rc=$?; cat player.log; exit "$rc"; }
           python3 tests/check-playback.py player.log "$MPVDESKTOP_TEST_DIR"
-      - uses: actions/upload-artifact@v4
+      - name: Play the packaged AppImage without the build environment
+        run: |
+          test -s .work/AppDir/.DirIcon
+          image="$PWD/out/etherMPV-Linux-x86_64.AppImage"
+          test -x "$image"
+          unset LD_LIBRARY_PATH QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML2_IMPORT_PATH QML_IMPORT_PATH QTDIR QT_ROOT_DIR
+          export APPIMAGE_EXTRACT_AND_RUN=1 MPVDESKTOP_TEST_DIR="$RUNNER_TEMP/appimage-captures" MPVDESKTOP_BENCH=10
+          timeout 60 xvfb-run -a "$image" "$PWD/clip.y4m" >appimage.log 2>&1 || { rc=$?; cat appimage.log; exit "$rc"; }
+          python3 tests/check-playback.py appimage.log "$MPVDESKTOP_TEST_DIR"
+      - uses: actions/upload-artifact@v5
         with:
           name: Linux-x86_64
           path: |
@@ -117,10 +130,10 @@ jobs:
             packaging/linux/
   macos:
     if: inputs.linux
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_intel && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.3'
