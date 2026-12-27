@@ -1,5 +1,8 @@
 name: Desktop packages
 on:
+  pull_request:
+    paths:
+      - 'packaging/linux/*.appdata.xml'
   workflow_dispatch:
     inputs:
       linux:
@@ -14,6 +17,7 @@ permissions:
   contents: read
 jobs:
   windows:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -75,7 +79,7 @@ jobs:
             out/*.zip
             out/*.exe
   linux:
-    if: inputs.linux
+    if: github.event_name == 'pull_request' || inputs.linux
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -87,7 +91,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake meson ninja-build ffmpeg librsvg2-bin pkg-config python3-jinja2 libass-dev libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libegl-dev libgl-dev libva-dev libdrm-dev libx11-dev libxext-dev libxpresent-dev libxrandr-dev libxv-dev libxss-dev libxinerama-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev wayland-protocols liblcms2-dev libluajit-5.1-dev libcurl4-openssl-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libshaderc-dev libfuse2t64 libsecret-1-dev gnome-keyring dbus-daemon
+          sudo apt-get install -y cmake meson ninja-build ffmpeg librsvg2-bin appstream pkg-config python3-jinja2 libass-dev libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libegl-dev libgl-dev libva-dev libdrm-dev libx11-dev libxext-dev libxpresent-dev libxrandr-dev libxv-dev libxss-dev libxinerama-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev wayland-protocols liblcms2-dev libluajit-5.1-dev libcurl4-openssl-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libshaderc-dev libfuse2t64 libsecret-1-dev gnome-keyring dbus-daemon
           mkdir -p .work/bin
           for tool in linuxdeploy linuxdeploy-plugin-qt; do
             curl -fsSL --retry 3 "https://github.com/linuxdeploy/$tool/releases/download/continuous/$tool-x86_64.AppImage" -o ".work/bin/$tool"
