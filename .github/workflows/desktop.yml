@@ -6,6 +6,10 @@ on:
         description: Also test Linux and macOS
         type: boolean
         default: false
+      macos_intel:
+        description: Use an Intel Mac for the optional macOS test if Apple Silicon runners are busy
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -117,7 +121,7 @@ jobs:
             packaging/linux/
   macos:
     if: inputs.linux
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_intel && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
