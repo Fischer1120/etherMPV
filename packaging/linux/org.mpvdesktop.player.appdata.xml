@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.mpvdesktop.player</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>etherMPV</name>
+  <summary>Play videos and live streams with subtitles and danmaku</summary>
+  <summary xml:lang="zh-CN">播放本地视频和在线直播，支持字幕与弹幕</summary>
+  <description>
+    <p>Watch local videos and online streams with a choice of audio tracks and subtitles. Load XML danmaku comments over the video and adjust their speed or filter repeated comments.</p>
+    <p xml:lang="zh-CN">支持播放本地视频和在线直播，可切换音轨与字幕。导入 XML 弹幕后，可以调整弹幕速度或合并重复内容。</p>
+  </description>
+  <launchable type="desktop-id">org.mpvdesktop.player.desktop</launchable>
+  <url type="homepage">https://github.com/Fischer1120/etherMPV</url>
+  <url type="bugtracker">https://github.com/Fischer1120/etherMPV/issues</url>
+</component>
