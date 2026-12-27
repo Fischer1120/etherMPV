@@ -1,5 +1,8 @@
 name: Desktop packages
 on:
+  pull_request:
+    paths:
+      - 'packaging/linux/*.appdata.xml'
   workflow_dispatch:
     inputs:
       linux:
@@ -14,6 +17,7 @@ permissions:
   contents: read
 jobs:
   windows:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -75,7 +79,7 @@ jobs:
             out/*.zip
             out/*.exe
   linux:
-    if: inputs.linux
+    if: github.event_name == 'pull_request' || inputs.linux
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
