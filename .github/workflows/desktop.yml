@@ -53,19 +53,19 @@ jobs:
         run: |
           ./tests/check-measurement.ps1
           ./packaging/windows/smoke.ps1
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: Windows-player
           path: out/portable/etherMPV.exe
           if-no-files-found: error
           retention-days: 3
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: Windows-sources
           path: out/sources/
           if-no-files-found: error
           compression-level: 0
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         if: success() || failure()
         with:
           name: Windows-x64

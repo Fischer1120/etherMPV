@@ -32,13 +32,15 @@ jobs:
           if ($run.path -ne '.github/workflows/desktop.yml' -or $run.head_branch -ne $env:GITHUB_REF_NAME -or $run.head_sha -ne $env:GITHUB_SHA -or $run.event -ne 'workflow_dispatch' -or $run.conclusion -ne 'success') { throw 'Invalid build origin' }
           "commit=$($run.head_sha)" >> $env:GITHUB_OUTPUT
           Write-Host "Testing commit $($run.head_sha)"
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v7
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.run }}
           name: Windows-x64
           path: packages
       - name: Install with Inno Setup and unpack ZIP
+        env:
+          RELEASE_TAG: ${{ inputs.draft_tag }}
         shell: pwsh
         run: |
           Get-FileHash packages/* | Format-List
@@ -48,6 +50,12 @@ jobs:
           if ($protocol -notlike '*TestInstall*etherMPV.exe*%1*') { throw "Broken protocol handler $protocol" }
           Expand-Archive packages/etherMPV-Windows-x64-Portable.zip 'C:\Test Portable'
           if ((Get-FileHash 'C:\Test Portable\etherMPV.exe').Hash -ne (Get-FileHash C:\TestInstall\etherMPV.exe).Hash) { throw 'Different player binaries' }
+          $player = (Get-Item 'C:\Test Portable\etherMPV.exe').VersionInfo
+          $installer = (Get-Item './packages/etherMPV-Windows-x64-Setup.exe').VersionInfo
+          $setupVersion = "$($installer.FileMajorPart).$($installer.FileMinorPart).$($installer.FileBuildPart)"
+          Write-Host "Installer $setupVersion, player $($player.FileVersion)"
+          if ($setupVersion -ne $player.FileVersion -or $player.ProductVersion -ne $player.FileVersion) { throw 'Mismatched package versions' }
+          if ($env:RELEASE_TAG -and ($env:RELEASE_TAG -split '-')[0] -ne "v$setupVersion") { throw 'Release tag does not match the tested packages' }
       - name: Make a ten second local video with comments
         shell: pwsh
         run: |
@@ -118,13 +126,13 @@ jobs:
           version="${TAG#v}"
           grep -F "project(etherMPV VERSION ${version%%-*} LANGUAGES CXX)" CMakeLists.txt
           grep -Fx "AppVersion=${version%%-*}" packaging/windows/setup.iss
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v7
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.run }}
           name: Windows-x64
           path: assets
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v7
         if: "!contains(inputs.draft_tag, '-')"
         with:
           github-token: ${{ github.token }}
@@ -141,7 +149,7 @@ jobs:
             (cd assets && sha256sum DEPENDENCIES.json *.exe *.zip > SHA256SUMS.txt)
           fi
           (cd assets && sha256sum --check SHA256SUMS.txt)
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         if: github.ref == 'refs/heads/main'
         with:
           name: Windows-release-assets
@@ -162,7 +170,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v7
         with:
           name: Windows-release-assets
           path: assets
