@@ -87,7 +87,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake meson ninja-build pkg-config python3-jinja2 libass-dev libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libegl-dev libgl-dev libva-dev libdrm-dev libx11-dev libxext-dev libxpresent-dev libxrandr-dev libxv-dev libxss-dev libxinerama-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev wayland-protocols liblcms2-dev libluajit-5.1-dev libcurl4-openssl-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libshaderc-dev libfuse2t64 libsecret-1-dev gnome-keyring dbus-daemon
+          sudo apt-get install -y cmake meson ninja-build ffmpeg pkg-config python3-jinja2 libass-dev libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libegl-dev libgl-dev libva-dev libdrm-dev libx11-dev libxext-dev libxpresent-dev libxrandr-dev libxv-dev libxss-dev libxinerama-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev wayland-protocols liblcms2-dev libluajit-5.1-dev libcurl4-openssl-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libshaderc-dev libfuse2t64 libsecret-1-dev gnome-keyring dbus-daemon
           mkdir -p .work/bin
           for tool in linuxdeploy linuxdeploy-plugin-qt; do
             curl -fsSL --retry 3 "https://github.com/linuxdeploy/$tool/releases/download/continuous/$tool-x86_64.AppImage" -o ".work/bin/$tool"
@@ -107,7 +107,7 @@ jobs:
           '
       - name: Verify Linux OpenGL playback
         run: |
-          sudo apt-get install -y xvfb xauth libgl1-mesa-dri ffmpeg
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri
           export LD_LIBRARY_PATH="$PWD/.work/core/lib:${LD_LIBRARY_PATH:-}"
           export MPVDESKTOP_TEST_DIR="$RUNNER_TEMP/captures" MPVDESKTOP_BENCH=10
           ffmpeg -v error -f lavfi -i color=red:size=320x180:rate=24 -t 35 clip.y4m
