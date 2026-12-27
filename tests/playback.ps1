@@ -5,7 +5,8 @@ param(
     [ValidateRange(10,7200)] [int] $Seconds = 27,
     [ValidateRange(0,86400)] [int] $StartSec = 0,
     [string] $Comments,
-    [switch] $Fullscreen
+    [switch] $Fullscreen,
+    [switch] $SecondaryScreen
 )
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $PlayerPath).Path
@@ -28,7 +29,7 @@ if ($Comments) {
     $arguments += '"' + $xml + '"'
 }
 $log = Join-Path ([IO.Path]::GetTempPath()) ("etherMPV-" + [guid]::NewGuid() + ".log")
-$keys = 'MPVDESKTOP_BENCH','MPVDESKTOP_BENCH_START','MPVDESKTOP_BENCH_FULLSCREEN',
+$keys = 'MPVDESKTOP_BENCH','MPVDESKTOP_BENCH_START','MPVDESKTOP_BENCH_FULLSCREEN','MPVDESKTOP_BENCH_SCREEN',
         'MPVDESKTOP_PRESET','MPVDESKTOP_TEST_DIR','QT_FORCE_STDERR_LOGGING','QSG_INFO'
 $old = @{}
 foreach ($key in $keys) { $old[$key] = [Environment]::GetEnvironmentVariable($key) }
@@ -36,6 +37,7 @@ try {
     $env:MPVDESKTOP_BENCH = "$Seconds"
     $env:MPVDESKTOP_BENCH_START = "$StartSec"
     $env:MPVDESKTOP_BENCH_FULLSCREEN = [int]$Fullscreen.IsPresent
+    if ($SecondaryScreen) { $env:MPVDESKTOP_BENCH_SCREEN = 'secondary' }
     $env:MPVDESKTOP_PRESET = "$Preset"
     $env:MPVDESKTOP_TEST_DIR = $null
     $env:QT_FORCE_STDERR_LOGGING = '1'

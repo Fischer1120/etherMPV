@@ -19,6 +19,16 @@ try {
     if ($result.Count -ne 2 -or $result[0].StartSec -ne 6 -or $result[0].SubsequentDrops -ne 0 -or
         $result[1].EndSec -ne 17 -or $result[1].SubsequentDrops -ne 3 -or $result[1].DecodeDrops -ne 3 -or
         $result[1].PeakAbsSyncMs -ne 1) { throw 'Invalid screen-on intervals' }
+    @(
+        'display on'
+        foreach ($i in 2..5) { New-PlaybackSample $i 0 }
+        'progress 5.25 "gpu-next"'
+        foreach ($i in 6..9) { New-PlaybackSample $i 30 }
+    ) | Set-Content -LiteralPath $log
+    $result = @(& "$PSScriptRoot/measure-playback.ps1" -Log $log)
+    if ($result.Count -ne 2 -or $result[1].BaselineDrops -ne 30 -or $result[1].SubsequentDrops -ne 0) {
+        throw 'Counted hidden-window drops as visible playback'
+    }
     'display off' | Set-Content -LiteralPath $log
     $rejected = $false
     try { & "$PSScriptRoot/measure-playback.ps1" -Log $log }

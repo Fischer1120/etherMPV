@@ -7,6 +7,10 @@
 #include "render/FramePacing.h"
 #include "render/RenderProfiles.h"
 #include "BiliTestNetwork.h"
+#include "PlaybackHistory.h"
+#include "SeekPreview.h"
+#include "ShortcutMap.h"
+#include "TestVideo.h"
 
 #include <QNetworkCookieJar>
 #include <QQmlComponent>
@@ -17,11 +21,21 @@
 #include <QQuickWindow>
 #include <QScopeGuard>
 #include <QSettings>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <memory>
 
 using namespace Qt::StringLiterals;
+
+static QQuickItem *visualChild(QQuickItem *parent, const QString &name)
+{
+    if (parent->objectName() == name) return parent;
+    for (auto *child : parent->childItems())
+        if (auto *found = visualChild(child, name)) return found;
+    return nullptr;
+}
 
 class DesktopTest : public QObject
 {
@@ -36,6 +50,28 @@ private slots:
         QQuickStyle::setStyle("Basic");
         registerDanmakuTypes();
         qmlRegisterType<QQuickItem>("Desktop", 1, 0, "VideoSurface");
+        qmlRegisterType<SeekPreview>("Desktop", 1, 0, "SeekPreview");
+    }
+
+    void shortcutsPersistAndRejectDuplicates()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp.path());
+        const auto reset = qScopeGuard([] { QSettings::setDefaultFormat(QSettings::NativeFormat); });
+        ShortcutMap keys;
+        QCOMPARE(keys.sequences("pause"), QStringList{"Space"});
+        QVERIFY(!keys.assign("pause", -1, Qt::Key_F, 0).isEmpty());
+        QVERIFY(keys.assign("pause", -1, Qt::Key_K, Qt::ControlModifier).isEmpty());
+        QVERIFY(!keys.assign("pause", -1, Qt::Key_K, Qt::ControlModifier).isEmpty());
+        QVERIFY(!keys.assign("next", -1, Qt::Key_K, Qt::ControlModifier).isEmpty());
+        QVERIFY(keys.assign("pause", 0, Qt::Key_P, 0).isEmpty());
+        QCOMPARE(ShortcutMap().sequences("pause"), QStringList({"P", "Ctrl+K"}));
+        keys.remove("pause", 0);
+        QCOMPARE(ShortcutMap().sequences("pause"), QStringList{"Ctrl+K"});
+        keys.reset();
+        QCOMPARE(ShortcutMap().sequences("pause"), QStringList{"Space"});
     }
 
     void framePacing()
@@ -343,6 +379,14 @@ private slots:
     {
         QTest::addColumn<QString>("scenario");
         QTest::newRow("controls") << "controls";
+        QTest::newRow("subtitles") << "subtitles";
+        QTest::newRow("timeline") << "timeline";
+        QTest::newRow("customSpeed") << "customSpeed";
+        QTest::newRow("recents") << "recents";
+        QTest::newRow("onlineComments") << "onlineComments";
+        QTest::newRow("shortcuts") << "shortcuts";
+        QTest::newRow("monitor") << "monitor";
+        QTest::newRow("groups") << "groups";
         QTest::newRow("commentClock") << "commentClock";
         QTest::newRow("hub") << "hub";
         QTest::newRow("watchLater") << "watchLater";
@@ -357,19 +401,24 @@ private slots:
     {
         QFETCH(QString, scenario);
         QTest::failOnWarning(QRegularExpression("TypeError|ReferenceError|Binding loop|Unable to assign|is not a function"));
+        QTemporaryDir profileDir;
+        QVERIFY(profileDir.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profileDir.path());
+        const auto resetFormat = qScopeGuard([] { QSettings::setDefaultFormat(QSettings::NativeFormat); });
+        PlaybackHistory history;
+        ShortcutMap shortcuts;
         QQmlEngine engine;
+        engine.rootContext()->setContextProperty("keymap", &shortcuts);
+        engine.rootContext()->setContextProperty("mediaHistory", &history);
+        engine.rootContext()->setContextProperty("performanceMonitor", static_cast<QObject *>(nullptr));
         RenderProfiles profiles;
         BiliTestNetwork mock;
         OnlineResolver resolver;
         auto *live = resolver.networkManager();
-        QTemporaryDir profileDir;
         if (scenario == "restored") {
-            QVERIFY(profileDir.isValid());
-            QSettings::setDefaultFormat(QSettings::IniFormat);
-            QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profileDir.path());
             QVERIFY(BiliSessionStore::save(R"({"session":"test-session-only-12345","expires":4102444800})"));
         }
-        const auto resetFormat = qScopeGuard([] { QSettings::setDefaultFormat(QSettings::NativeFormat); });
         BiliAccount account(mock, scenario == "restored" ? BiliAccount::Storage::Platform : BiliAccount::Storage::Memory);
         BiliLibrary library(account, scenario == "feed" ? *live : static_cast<QNetworkAccessManager &>(mock));
         QQmlComponent stub(&engine, QUrl::fromLocalFile(QFINDTESTDATA("PlaybackStub.qml")));
@@ -377,7 +426,8 @@ private slots:
         std::unique_ptr<QObject> player(stub.create());
         QVERIFY(player);
         engine.rootContext()->setContextProperty("player", player.get());
-        auto *online = scenario == "feed" ? static_cast<QObject *>(&resolver) : player->property("online").value<QObject *>();
+        auto *online = scenario == "feed" || scenario == "onlineComments"
+            ? static_cast<QObject *>(&resolver) : player->property("online").value<QObject *>();
         engine.rootContext()->setContextProperty("online", online);
         engine.rootContext()->setContextProperty("profiles", &profiles);
         engine.rootContext()->setContextProperty("account", &account);
@@ -395,6 +445,293 @@ private slots:
         const auto center = [](QQuickItem *item) {
             return item->mapToScene(item->boundingRect().center()).toPoint();
         };
+        auto control = [&](const QString &name) {
+            if (auto *item = window->findChild<QQuickItem *>(name)) return item;
+            return visualChild(window->contentItem(), name);
+        };
+        auto layout = [&] {
+            QSignalSpy frame(window.get(), &QQuickWindow::frameSwapped);
+            window->update();
+            QVERIFY(!frame.isEmpty() || frame.wait(3000));
+        };
+        auto shot = [&](const QString &name) {
+            const auto dir = qEnvironmentVariable("ETHERMPV_TEST_SHOTS");
+            if (dir.isEmpty()) return;
+            QDir().mkpath(dir);
+            QTest::qWait(150);
+            QVERIFY(window->grabWindow().save(dir + "/" + name + ".png"));
+        };
+        if (scenario == "onlineComments") {
+            auto *model = window->findChild<DanmakuModel *>();
+            QVERIFY(model);
+            const auto open = [&](const QString &url) {
+                return QMetaObject::invokeMethod(window.get(), "openSource", Q_ARG(QVariant, QVariant(url)));
+            };
+            QFile local(profileDir.filePath("comments.xml"));
+            QVERIFY(local.open(QIODevice::WriteOnly));
+            local.write(R"(<i><d p="20,1,25,1">local</d></i>)");
+            local.close();
+            QVERIFY(open(local.fileName()));
+            QTRY_COMPARE(model->count(), 1);
+            // A late automatic response must not replace the user's file.
+            emit resolver.xmlReady("<i/>", false);
+            QVERIFY(!model->loading());
+            QCOMPARE(model->count(), 1);
+            QByteArray body = R"(<i><d p="20,1,25,1">甲</d><d p="21,1,25,2">乙</d></i>)";
+            QTcpServer server;
+            QVERIFY(server.listen(QHostAddress::LocalHost));
+            connect(&server, &QTcpServer::newConnection, &server, [&] {
+                auto *socket = server.nextPendingConnection();
+                connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                    if (!socket->peek(8192).contains("\r\n\r\n")) return;
+                    socket->readAll();
+                    socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+                                  + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+            });
+            QSignalSpy done(model, &DanmakuModel::loadFinished);
+            const QString url = QString("http://127.0.0.1:%1/comments.xml?part=2").arg(server.serverPort());
+            QVERIFY(open(url));
+            QVERIFY(window->property("currentSource").toString().isEmpty());
+            QTRY_COMPARE(done.size(), 1);
+            QVERIFY(done.takeFirst().at(1).toBool());
+            QCOMPARE(model->count(), 2);
+            QVERIFY(window->setProperty("clockTime", 20.0));
+            QTRY_COMPARE(model->rowCount(), 1);
+            QCOMPARE(model->index(0).data(DanmakuModel::TextRole).toString(), QStringLiteral("甲"));
+            // A late automatic response should not displace a manually selected URL either.
+            emit resolver.xmlReady("<i/>", false);
+            QVERIFY(!model->loading());
+            body = "<i><d>truncated";
+            QVERIFY(open(url));
+            QTRY_COMPARE(done.size(), 1);
+            QVERIFY(!done.takeFirst().at(1).toBool());
+            QCOMPARE(model->count(), 2);
+            QCOMPARE(model->index(0).data(DanmakuModel::TextRole).toString(), QStringLiteral("甲"));
+            QVERIFY(QMetaObject::invokeMethod(window.get(), "clearComments"));
+            emit resolver.xmlReady("<i/>", false);
+            emit resolver.xmlReady("<i/>", true);
+            QVERIFY(!model->loading());
+            QCOMPARE(model->count(), 0);
+            return;
+        }
+        if (scenario == "recents") {
+            player->setProperty("title", "");
+            for (const auto &name : {"clip10.mkv", "clip1.mp4", "clip2.mp4", "other.txt"}) {
+                QFile file(profileDir.filePath(name));
+                QVERIFY(file.open(QIODevice::WriteOnly));
+                history.record(file.fileName());
+            }
+            const auto source = profileDir.filePath("clip2.mp4");
+            history.record(source);
+            history.record("https://www.bilibili.com/video/BV1234567890", "在线播放");
+            QFile comments(profileDir.filePath("测试 #1.xml"));
+            QVERIFY(comments.open(QIODevice::WriteOnly));
+            comments.write(R"(<i><d p="1,1,25,16777215">comment</d></i>)");
+            comments.close();
+            history.rememberDanmaku(source, QUrl::fromLocalFile(comments.fileName()));
+            layout();
+            auto *local = control("recentFilesHeader");
+            auto *links = control("recentLinksHeader");
+            QVERIFY(local && links && local->isVisible() && links->isVisible());
+            shot("recent-groups");
+            QTest::mouseClick(window.get(), Qt::LeftButton, {}, center(local));
+            QTRY_VERIFY(!local->property("expanded").toBool());
+            QVERIFY(links->property("expanded").toBool());
+            layout();
+            QTest::mouseClick(window.get(), Qt::LeftButton, {}, center(local));
+            QTRY_VERIFY(local->property("expanded").toBool());
+            layout();
+            auto *row = control("recentFile0");
+            QVERIFY(row && row->isVisible());
+            QTest::mouseClick(window.get(), Qt::LeftButton, {}, center(row));
+            QTRY_COMPARE(window->property("currentSource").toString(), source);
+            QTRY_COMPARE(window->property("current").toInt(), 1);
+            QCOMPARE(window->property("queue").value<QJSValue>().toVariant().toStringList(),
+                     QStringList({profileDir.filePath("clip1.mp4"), source, profileDir.filePath("clip10.mkv")}));
+            auto *model = window->findChild<DanmakuModel *>();
+            QVERIFY(model);
+            QTRY_COMPARE(model->count(), 1);
+            QVERIFY(QMetaObject::invokeMethod(window.get(), "step", Q_ARG(QVariant, QVariant(1))));
+            QTRY_COMPARE(window->property("currentSource").toString(), profileDir.filePath("clip10.mkv"));
+            QCOMPARE(model->count(), 0);
+            return;
+        }
+        if (scenario == "shortcuts") {
+            auto *open = control("shortcutsButton");
+            QVERIFY(open && open->isVisible());
+            QTest::mouseClick(window.get(), Qt::LeftButton, {}, center(open));
+            auto *editor = window->findChild<QObject *>("shortcutEditor");
+            QVERIFY(editor);
+            QTRY_VERIFY(editor->property("opened").toBool());
+            // Popup.opened precedes the first layout of the scroll view on some backends.
+            layout();
+            shot("shortcuts");
+            auto *add = control("addShortcut_pause");
+            QVERIFY(add && add->isVisible());
+            QTest::mouseClick(window.get(), Qt::LeftButton, {}, center(add));
+            QCOMPARE(editor->property("action").toString(), "pause");
+            QTest::keyClick(window.get(), Qt::Key_F);
+            QTRY_VERIFY(!editor->property("conflict").toString().isEmpty());
+            QTest::keyClick(window.get(), Qt::Key_K);
+            QTRY_VERIFY(editor->property("conflict").toString().isEmpty());
+            QCOMPARE(shortcuts.sequences("pause"), QStringList({"Space", "K"}));
+            QVERIFY(!player->property("playing").toBool());
+            QTest::keyClick(window.get(), Qt::Key_Escape);
+            QTRY_VERIFY(!editor->property("visible").toBool());
+            QTest::keyClick(window.get(), Qt::Key_K);
+            QTRY_VERIFY(player->property("playing").toBool());
+            QTest::keyClick(window.get(), Qt::Key_Space);
+            QTRY_VERIFY(!player->property("playing").toBool());
+            return;
+        }
+        if (scenario == "monitor") {
+            auto *panel = window->findChild<QQuickWindow *>("performanceWindow");
+            auto *button = control("performanceButton");
+            QVERIFY(panel && button && !panel->isVisible());
+            auto *view = panel->findChild<QQuickItem *>("performancePanel");
+            QVERIFY(view && !view->property("sampling").toBool());
+            QTest::keyClick(window.get(), Qt::Key_F3);
+            QTRY_VERIFY(panel->isVisible());
+            QTRY_VERIFY(view->property("sampling").toBool());
+            window->showMinimized();
+            QTRY_VERIFY(!view->property("sampling").toBool());
+            window->showNormal();
+            QTRY_VERIFY(view->property("sampling").toBool());
+            panel->requestActivate();
+            QVERIFY(QTest::qWaitForWindowActive(panel));
+            QTest::keyClick(panel, Qt::Key_Escape);
+            QTRY_VERIFY(!panel->isVisible() && !view->property("sampling").toBool());
+            return;
+        }
+        if (scenario == "groups") {
+            window->setProperty("panel", "list");
+            layout();
+            auto *audio = control("audioHeader");
+            auto *sub = control("subtitleHeader");
+            QVERIFY(audio && sub && audio->isVisible() && sub->isVisible());
+            QCOMPARE(audio->property("count").toInt(), 1);
+            QCOMPARE(sub->property("count").toInt(), 2);
+            shot("playlist");
+            auto *english = control("subtitleTrack3");
+            QVERIFY(english && english->isVisible());
+            QTest::mouseClick(window.get(), Qt::LeftButton, {}, center(english));
+            QTRY_COMPARE(player->property("selectedSubtitle").toInt(), 3);
+            layout();
+            QTest::mouseClick(window.get(), Qt::LeftButton, {}, center(sub));
+            QTRY_VERIFY(!sub->property("expanded").toBool());
+            QVERIFY(audio->property("expanded").toBool());
+            window->setProperty("panel", "comments");
+            layout();
+            shot("comments");
+            auto *keywords = control("blockFilter");
+            QVERIFY(keywords && keywords->isVisible());
+            keywords->forceActiveFocus();
+            QTRY_VERIFY(!window->property("playbackKeys").toBool());
+            QTest::keyClick(window.get(), Qt::Key_Space);
+            QCOMPARE(player->property("playing").toBool(), false);
+            window->setProperty("panel", "");
+            QTRY_VERIFY(window->property("playbackKeys").toBool());
+            return;
+        }
+        if (scenario == "subtitles") {
+            auto *viewport = control("videoViewport");
+            QVERIFY2(viewport, "Video needs its own space above the controls");
+            auto *surface = control("videoSurface");
+            QVERIFY2(surface, "Keep the decoder's render target independent of the playback bar");
+            player->setProperty("playing", true);
+            for (const QSize size : {QSize(1060, 670), QSize(680, 440)}) {
+                window->resize(size);
+                layout();
+                QTRY_VERIFY(viewport->height() > 0 && bar->isVisible());
+                QVERIFY(viewport->mapToScene(QPointF(0, viewport->height())).y() <= bar->mapToScene({}).y());
+                const auto image = surface->mapRectToScene(surface->boundingRect());
+                QVERIFY(image.top() >= -0.5 && image.bottom() <= bar->mapToScene({}).y());
+                const auto texture = surface->size();
+                window->setProperty("controls", false);
+                QTRY_VERIFY(!bar->isVisible());
+                QCOMPARE(surface->size(), texture);
+                QCOMPARE(surface->scale(), 1.);
+                window->setProperty("controls", true);
+                QTRY_VERIFY(bar->isVisible());
+                QCOMPARE(surface->size(), texture);
+            }
+            auto *subtitles = control("subtitlesButton");
+            QVERIFY(subtitles && subtitles->isVisible());
+            QVERIFY(QRect(QPoint(), window->size()).contains(center(subtitles)));
+            QTest::mouseClick(window.get(), Qt::LeftButton, {}, center(subtitles));
+            auto *popup = window->findChild<QObject *>("subtitleMenu");
+            QVERIFY(popup);
+            QTRY_VERIFY(popup->property("opened").toBool());
+            layout();
+            shot("subtitle-menu");
+            QVERIFY(!window->property("canHideControls").toBool());
+            auto *hide = control("hideSubtitles");
+            QVERIFY(hide && hide->isVisible());
+            QTest::mouseClick(window.get(), Qt::LeftButton, {}, center(hide));
+            QTRY_COMPARE(player->property("selectedSubtitle").toInt(), 0);
+            QTRY_VERIFY(!popup->property("visible").toBool());
+            return;
+        }
+        if (scenario == "timeline") {
+            player->setProperty("duration", 125.5);
+            QTest::mouseMove(window.get(), center(slider));
+            auto *preview = control("previewTime");
+            QVERIFY(preview);
+            QTRY_VERIFY(preview->isVisible());
+            player->setProperty("playing", true);
+            QVERIFY(!window->property("canHideControls").toBool());
+            shot("timeline");
+            QVERIFY(preview->property("text").toString().startsWith("01:02."));
+            QCOMPARE(player->property("position").toDouble(), 20.0);
+            QTest::mouseMove(window.get(), slider->mapToScene(QPointF(1, 10)).toPoint());
+            QTRY_COMPARE(preview->property("text").toString(), "00:00.000");
+            QTest::mouseMove(window.get(), slider->mapToScene(QPointF(slider->width()-1, 10)).toPoint());
+            QTRY_COMPARE(preview->property("text").toString(), "02:05.500");
+            auto *model = window->findChild<DanmakuModel *>();
+            QVERIFY(model);
+            QVERIFY(model->loadXml(uR"(<i><d p="0.5,1,25,16777215">One</d>
+                <d p="1,1,25,16777215">Two</d><d p="1,1,25,16777215">Three</d></i>)"_s));
+            auto *wave = control("commentDensity");
+            QVERIFY(wave && wave->isVisible());
+            const auto clip = profileDir.filePath("preview.y4m");
+            QVERIFY(writeTestVideo(clip));
+            player->setProperty("duration", 4.);
+            player->setProperty("position", 1.);
+            player->setProperty("previewSource", clip);
+            QTest::mouseMove(window.get(), center(slider));
+            auto *frame = control("seekFrame");
+            QVERIFY(frame);
+            QTRY_VERIFY_WITH_TIMEOUT(frame->isVisible() && frame->property("hasFrame").toBool(), 5000);
+            QCOMPARE(player->property("position").toDouble(), 1.);
+            shot("preview-frame");
+            QTest::mouseMove(window.get(), QPoint(50, 60));
+            QTRY_VERIFY(!frame->isVisible() && !frame->property("active").toBool());
+            QTRY_VERIFY(window->property("canHideControls").toBool());
+            player->setProperty("duration", 0.0);
+            QTRY_VERIFY(!preview->isVisible());
+            return;
+        }
+        if (scenario == "customSpeed") {
+            QTest::mouseClick(window.get(), Qt::LeftButton, {}, center(button));
+            QTRY_VERIFY(menu->property("opened").toBool());
+            layout();
+            auto *custom = control("openCustomSpeed");
+            QVERIFY(custom && custom->isVisible());
+            QTest::mouseClick(window.get(), Qt::LeftButton, {}, center(custom));
+            auto *field = control("speedInput");
+            QVERIFY(field);
+            QTRY_VERIFY(field->isVisible());
+            layout();
+            shot("custom-speed");
+            QTest::mouseClick(window.get(), Qt::LeftButton, {}, center(field));
+            QTest::keySequence(window.get(), QKeySequence::SelectAll);
+            for (const auto key : {Qt::Key_1, Qt::Key_Period, Qt::Key_1, Qt::Key_5, Qt::Key_Return})
+                QTest::keyClick(window.get(), key);
+            QTRY_COMPARE(player->property("speed").toDouble(), 1.15);
+            return;
+        }
         if (scenario == "commentClock") {
             auto *model = window->findChild<DanmakuModel *>();
             auto *animation = window->findChild<QObject *>("commentInterpolation");
@@ -432,6 +769,23 @@ private slots:
             QTRY_VERIFY(running());
             model->clear();
             QTRY_VERIFY(!running());
+            layer->setProperty("mergeEnabled", true);
+            layout();
+            QSignalSpy resets(model, &QAbstractItemModel::modelReset);
+            QSignalSpy counts(model, &DanmakuModel::countChanged);
+            const auto send = [&] {
+                return QMetaObject::invokeMethod(online, "liveComment", Q_ARG(QString, "burst"));
+            };
+            for (int i = 0; i < 200; ++i) QVERIFY(send());
+            QTRY_COMPARE(model->count(), 200);
+            QCOMPARE(model->rowCount(), 1);
+            QCOMPARE(model->index(0).data(DanmakuModel::TextRole).toString(), "burst ×200");
+            QVERIFY(resets.size() <= 1);
+            QCOMPARE(counts.size(), 1);
+            QVERIFY(send());
+            model->clear();
+            QTest::qWait(60);
+            QCOMPARE(model->count(), 0);
             return;
         }
         if (scenario != "controls") {
@@ -636,6 +990,7 @@ private slots:
         QVERIFY(slider->property("pressed").toBool());
         QVERIFY(!window->property("canHideControls").toBool());
         QTest::mouseRelease(window.get(), Qt::LeftButton, {}, center(slider));
+        QTest::mouseMove(window.get(), QPoint(50, 60));
         QVERIFY(window->property("canHideControls").toBool());
         player->setProperty("playing", false);
         QVERIFY(!window->property("canHideControls").toBool());

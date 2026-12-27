@@ -8,10 +8,15 @@ QtObject {
     property real duration: 120
     property real speed: 1
     property real frameRate: 60
+    property real displayAspect: 16 / 9
     onPositionChanged: timeChanged()
     property real volume: 65
-    property var recent: []
-    property var tracks: []
+    property var subtitleTracks: [{ id: 1, label: "1   中文", file: "" }, { id: 3, label: "3   English", file: "" }]
+    property var audioTracks: [{ id: 2, label: "2   Stereo" }]
+    property int selectedSubtitle: 1
+    property int selectedAudio: 2
+    property string previewSource: ""
+    property string previewReferrer: ""
     property string renderer: ""
     property string pipeline: ""
     property string stats: ""
@@ -25,7 +30,10 @@ QtObject {
     function toggle() { playing = !playing }
     function setSpeed(rate) { speed = rate }
     function seek(seconds) { position = seconds }
-    function open(url, audio, referrer, name) { title = name }
+    function open(url, audio, referrer, name, source) { title = name || url }
+    function selectSubtitle(id) { selectedSubtitle = id }
+    function selectAudio(id) { selectedAudio = id }
+    function setVolume(v) { volume = v }
     function snapshotPosition() {}
     function prepareClose() { return true }
 
@@ -43,7 +51,7 @@ QtObject {
         signal stateChanged()
         signal failed(string message)
         signal streamReady(string url, string audio, string referrer, string title)
-        signal xmlReady(string xml)
+        signal xmlReady(var xml, bool manual)
         signal liveComment(string text)
     }
 }
