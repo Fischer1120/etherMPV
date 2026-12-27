@@ -81,6 +81,9 @@ else
     cp -R LICENSE third_party "$root/.work/AppDir/usr/"
     cp src/danmaku/NOTICE "$root/.work/AppDir/usr/KikoPlay.txt"
     cp src/icons/mark.svg .work/mpvdesktop.svg
+    # Keep the scalable desktop icon and provide the PNG required by AppImage.
+    rsvg-convert -w 256 -h 256 -o .work/AppDir/mpvdesktop.png src/icons/mark.svg
+    ln -sfn mpvdesktop.png .work/AppDir/.DirIcon
     export QML_SOURCES_PATHS="$root/src" QMAKE="$(command -v qmake6 || command -v qmake)"
     export OUTPUT="$root/out/etherMPV-Linux-x86_64.AppImage"
     linuxdeploy --appdir .work/AppDir -d packaging/linux/org.mpvdesktop.player.desktop -i .work/mpvdesktop.svg --plugin qt --output appimage

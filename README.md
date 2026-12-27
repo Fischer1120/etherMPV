@@ -119,7 +119,7 @@ ctest --test-dir build --output-on-failure
 ./scripts/package-mac.sh
 ```
 
-Windows x64 和 Ubuntu 24.04 可在自己的仓库中手动运行 [Desktop packages](.github/workflows/desktop.yml)。默认构建 Windows，勾选附加平台可同时构建 Linux AppImage 并测试 macOS。如果 macOS 的 Apple Silicon 运行器排队超时，可在保留附加平台选项的同时勾选 `macos_intel`，改用 Intel 运行器。这次结果仅覆盖 Intel 架构。Windows 工作流自动准备 UCRT64 工具链，使用 PowerShell 调用 Inno Setup 和执行软件渲染测试。Linux 使用 X11 和 OpenGL，构建时自动检测 Wayland 依赖。要测试安装版和便携版，在同一分支、同一提交下手动运行 [Windows package test](.github/workflows/windows-test.yml)，填入成功构建的运行编号，保留空白的发布标签。
+Windows x64 和 Ubuntu 24.04 可在自己的仓库中手动运行 [Desktop packages](.github/workflows/desktop.yml)。默认构建 Windows，勾选附加平台可同时构建 Linux AppImage 并测试 macOS。如果 macOS 的 Apple Silicon 运行器排队超时，可在保留附加平台选项的同时勾选 `macos_intel`，改用 Intel 运行器。这次结果仅覆盖 Intel 架构。Windows 工作流自动准备 UCRT64 工具链，使用 PowerShell 调用 Inno Setup 和执行软件渲染测试。Linux 使用 X11 和 OpenGL，构建时自动检测 Wayland 依赖。打包 AppImage 时需安装 `rsvg-convert`（Ubuntu 的 `librsvg2-bin`）生成桌面图标。工作流会分别测试构建目录中的程序和打包后的 AppImage。要测试安装版和便携版，在同一分支、同一提交下手动运行 [Windows package test](.github/workflows/windows-test.yml)，填入成功构建的运行编号，保留空白的发布标签。
 
 Linux 构建时安装 `libsecret-1-dev` 以启用登录保存。运行时需有提供 Secret Service 的服务，例如已解锁的 GNOME Keyring。
 
